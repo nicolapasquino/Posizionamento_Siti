@@ -1,8 +1,8 @@
-# Punti su mappa e Catasto – web app (versione 1.3.0)
+# Punti su mappa e Catasto – web app (versione 1.5.0)
 
 Web app che riceve un file **CSV o Excel** con le colonne `nome`, `lat`, `lon` (gradi decimali, WGS84), mostra i punti su una mappa OpenStreetMap con i fogli e le particelle catastali e, per ogni punto, ricava **comune (codice Belfiore), foglio e particella**. I risultati si scaricano come Excel, CSV o mappa HTML.
 
-Usa la stessa logica di `mappa_punti_v1.5.ipynb`. Chi la usa ha bisogno solo di un browser.
+Usa la stessa logica di `mappa_punti_v1.7.ipynb`. Chi la usa ha bisogno solo di un browser.
 
 ## Contenuto
 
@@ -43,7 +43,9 @@ Le istruzioni passo passo sono in **`GUIDA_PUBBLICAZIONE.md`**, per due modalit�
 
 - CSV con separatore `;`, `,` o tabulazione; la virgola decimale è accettata (`40,7869`). Va bene il CSV salvato da Excel in italiano.
 - Oppure Excel (`.xlsx`).
-- Colonne: `nome`, `lat`, `lon`. Sono accettati anche `latitudine`/`longitudine`, `lng`, `name`. Se manca `nome`, i punti vengono numerati P1, P2, …
+- Colonne: una per il nome del punto e due per latitudine e longitudine. Vengono riconosciute ignorando maiuscole, accenti, spazi e punteggiatura: per il nome `nome`, `name`, `Codice Sito`, `codice`, `id`, …; per le coordinate `lat`/`Latitudine`, `lon`/`lng`/`Longitudine` e nomi che iniziano così (es. `Latitudine WGS84`). Nel riquadro **Colonne usate** si possono scegliere a mano. Senza colonna del nome i punti vengono numerati P1, P2, …
+- Il file può contenere altre colonne: restano con il loro nome e finiscono nei file scaricati.
+- Coordinate in gradi decimali, anche con la virgola o il simbolo ° (`40,7869`, `40.791516°`), oppure in gradi, primi e secondi (`40°47'29.5"N`).
 - L'app avvisa se lat e lon sembrano invertite o se ci sono punti fuori dall'Italia.
 - Massimo 1000 punti per file (`MAX_PUNTI` in `catasto_punti.py`).
 
@@ -57,19 +59,22 @@ Nella mappa i fogli compaiono da zoom 12, le particelle da zoom 17 e i numeri di
 
 ## Cose da sapere
 
+- **Colori per gruppo e descrizione**: se i nomi dei punti si ripetono (es. più candidati per lo stesso codice sito), i punti dello stesso gruppo hanno lo stesso colore; il pannello dei layer della mappa fa da legenda, con la denominazione del gruppo e il numero di punti, e permette di spegnere ogni gruppo. Una colonna di descrizione (es. «Indirizzo / Descrizione») compare nel popup, passando sopra il segnaposto e nell'elenco dei centri del cerchio. Entrambe si scelgono nel riquadro **Colonne usate**.
 - **Cerchio intorno a un punto**: sotto i risultati si sceglie uno dei punti come centro e il raggio in metri (fino a 50 km). Con raggio fino a 500 m si possono includere le particelle che cadono nel cerchio, scaricate dal servizio WFS del Catasto (strade e acque escluse), ed esportarne l'elenco. Aree e distanze sono calcolate sulla mappa catastale e non sono le superfici catastali ufficiali.
 - **Errori del server catastale**: circa metà delle connessioni riceve sempre un errore. L'app lo riconosce e riprova fino a 10 volte per richiesta. Se un punto resta in errore, compare il pulsante **Riprova questi punti**.
 - **Tempi**: nelle prove, 6 punti hanno richiesto 12–25 secondi (4 richieste in parallelo).
 - **Precisione**: il risultato dipende dalla precisione delle coordinate (con 4 decimali circa ±5 m) e dalla cartografia catastale. È indicativo e non sostituisce una visura.
 - **Smartphone e tablet**: la pagina si adatta allo schermo. Sulla mappa un dito scorre la pagina e due dita spostano la mappa; a schermo intero un dito sposta la mappa. Nella tabella nome, foglio e particella sono le prime colonne.
 - **Riservatezza**: le coordinate vengono inviate al servizio dell'Agenzia delle Entrate e passano per il server che ospita l'app.
-- **Codice condiviso con il notebook**: le funzioni di `catasto_punti.py` sono copiate identiche in `mappa_punti_v1.5.ipynb`. Ogni modifica va riportata in entrambi, aggiornando le versioni.
+- **Codice condiviso con il notebook**: le funzioni di `catasto_punti.py` sono copiate identiche in `mappa_punti_v1.7.ipynb`. Ogni modifica va riportata in entrambi, aggiornando le versioni.
 - Il servizio non copre le province di Trento e Bolzano (catasto tavolare).
 
 Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 
 ## Storico revisioni
 
+- **1.5.0** – Punti colorati per gruppo con legenda nel pannello dei layer (gruppi accendibili e spegnibili); descrizione del punto nel popup, nell'etichetta del segnaposto e nell'elenco dei centri del cerchio; scelta di entrambe nel riquadro «Colonne usate». Lettura dei file Excel molto più veloce con la libreria `python-calamine` (un file di 2,8 MB passa da circa 6 secondi a meno di uno). Allineata al notebook 1.7.
+- **1.4.0** – File con più colonne: riconoscimento automatico di nome, latitudine e longitudine anche con intestazioni come «Codice Sito», «Latitudine», «Longitudine», con possibilità di sceglierle a mano; coordinate anche con il simbolo ° e in gradi, primi e secondi; le colonne del file mantengono il loro nome nella tabella e nei file scaricati; nell'elenco dei centri del cerchio i punti sono numerati, per distinguere quelli con lo stesso nome. Allineata al notebook 1.6.
 - **1.3.0** – Cerchio intorno a un punto: centro scelto tra i punti del file, raggio in metri, particelle che cadono nel cerchio (facoltative, raggio fino a 500 m) ed esportazione del loro elenco (facoltativa). Nuova libreria richiesta: `shapely`. Corretto un difetto dei pulsanti di download, che ricaricavano la pagina e a volte facevano perdere il nome della mappa HTML scaricata. Allineata al notebook 1.5.
 - **1.2.0** – Nel pannello dei layer anche i fabbricati (da zoom 17) e le strade e acque (da zoom 14) del Catasto, spenti all'apertura e semitrasparenti. Allineata al notebook 1.4.
 - **1.1.0** – Uso da smartphone e tablet: un dito scorre la pagina e due dita spostano la mappa (a schermo intero un dito sposta la mappa), la scala grafica non viene più coperta dalle attribuzioni, nella tabella nome, foglio e particella sono le prime colonne. Sul computer la mappa non cambia. Allineata al notebook 1.3.
