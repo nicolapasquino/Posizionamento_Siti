@@ -10,9 +10,14 @@ import streamlit as st
 
 import catasto_punti as cp
 
-VERSIONE = "1.5.0"
+VERSIONE = "1.5.1"
 
 st.set_page_config(page_title="Punti e Catasto", page_icon="🗺️", layout="wide")
+
+# Nasconde il "Download as CSV" della barra delle tabelle di Streamlit: produce un CSV con la virgola
+# come separatore, che Excel in italiano apre in una sola colonna. Restano i pulsanti dell'app.
+st.markdown('<style>[data-testid="stElementToolbar"] button[aria-label="Download as CSV"]{display:none !important}</style>',
+            unsafe_allow_html=True)
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
@@ -159,7 +164,15 @@ prime = [originali.get(c, c) for c in ("nome", "foglio", "particella", "note") i
 st.dataframe(da_mostrare, hide_index=True, width="stretch",
              column_order=prime + [c for c in da_mostrare.columns if c not in prime])
 
+# download dei dati subito sotto la tabella che contengono
 base = Path(file.name).stem
+d1, d2, _ = st.columns(3)
+d1.download_button("Scarica Excel", cp.excel_bytes(risultato), f"{base}_con_catasto.xlsx",
+                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                   width="stretch", on_click="ignore")
+d2.download_button("Scarica CSV", cp.csv_bytes(risultato), f"{base}_con_catasto.csv",
+                   mime="text/csv", width="stretch", on_click="ignore")
+st.caption("Il CSV usa il punto e virgola come separatore e la virgola decimale: si apre direttamente con Excel in italiano.")
 
 # --- cerchio intorno a uno dei punti ---
 cerchio = None
@@ -218,12 +231,8 @@ else:  # versioni di Streamlit precedenti a st.iframe
     import streamlit.components.v1 as components
     components.html(html_mappa, height=620)
 
-c1, c2, c3 = st.columns(3)
-c1.download_button("Scarica Excel", cp.excel_bytes(risultato), f"{base}_con_catasto.xlsx",
-                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                   width="stretch", on_click="ignore")
-c2.download_button("Scarica CSV", cp.csv_bytes(risultato), f"{base}_con_catasto.csv",
-                   mime="text/csv", width="stretch", on_click="ignore")
-c3.download_button("Scarica mappa (HTML)", html_mappa.encode("utf-8"), f"{base}_mappa.html",
+# download della mappa subito sotto la mappa
+m1, _, _ = st.columns(3)
+m1.download_button("Scarica mappa (HTML)", html_mappa.encode("utf-8"), f"{base}_mappa.html",
                    mime="text/html", width="stretch", on_click="ignore")
 st.caption("La mappa HTML si apre con qualsiasi browser, senza installare nulla.")

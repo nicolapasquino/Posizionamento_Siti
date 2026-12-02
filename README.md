@@ -1,4 +1,4 @@
-# Punti su mappa e Catasto – web app (versione 1.5.0)
+# Punti su mappa e Catasto – web app (versione 1.5.1)
 
 Web app che riceve un file **CSV o Excel** con le colonne `nome`, `lat`, `lon` (gradi decimali, WGS84), mostra i punti su una mappa OpenStreetMap con i fogli e le particelle catastali e, per ogni punto, ricava **comune (codice Belfiore), foglio e particella**. I risultati si scaricano come Excel, CSV o mappa HTML.
 
@@ -51,6 +51,8 @@ Le istruzioni passo passo sono in **`GUIDA_PUBBLICAZIONE.md`**, per due modalit�
 
 ## File di uscita
 
+I pulsanti di Excel e CSV sono subito sotto la tabella dei risultati, quello della mappa subito sotto la mappa, quelli delle particelle sotto la loro tabella.
+
 - **Excel** e **CSV** (separatore `;`, virgola decimale, per Excel in italiano) con le colonne aggiunte `comune_belfiore`, `foglio`, `allegato`, `sviluppo`, `particella`, `rif_catastale`, `note`.
 - **Mappa HTML** interattiva: si apre con qualsiasi browser, senza installare nulla.
 - **Particelle nel cerchio** (facoltativo): Excel e CSV con, per ogni particella, area, area nel cerchio, percentuale nel cerchio, se è interamente dentro e distanza dal centro; in testa centro e raggio del cerchio.
@@ -73,6 +75,7 @@ Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 
 ## Storico revisioni
 
+- **1.5.1** – Pulsanti «Scarica Excel» e «Scarica CSV» spostati subito sotto la tabella dei risultati; «Scarica mappa (HTML)» resta sotto la mappa. Nascosto il «Download as CSV» della barra delle tabelle di Streamlit, che produceva un CSV con la virgola come separatore. Solo interfaccia: il notebook resta alla 1.7.
 - **1.5.0** – Punti colorati per gruppo con legenda nel pannello dei layer (gruppi accendibili e spegnibili); descrizione del punto nel popup, nell'etichetta del segnaposto e nell'elenco dei centri del cerchio; scelta di entrambe nel riquadro «Colonne usate». Lettura dei file Excel molto più veloce con la libreria `python-calamine` (un file di 2,8 MB passa da circa 6 secondi a meno di uno). Allineata al notebook 1.7.
 - **1.4.0** – File con più colonne: riconoscimento automatico di nome, latitudine e longitudine anche con intestazioni come «Codice Sito», «Latitudine», «Longitudine», con possibilità di sceglierle a mano; coordinate anche con il simbolo ° e in gradi, primi e secondi; le colonne del file mantengono il loro nome nella tabella e nei file scaricati; nell'elenco dei centri del cerchio i punti sono numerati, per distinguere quelli con lo stesso nome. Allineata al notebook 1.6.
 - **1.3.0** – Cerchio intorno a un punto: centro scelto tra i punti del file, raggio in metri, particelle che cadono nel cerchio (facoltative, raggio fino a 500 m) ed esportazione del loro elenco (facoltativa). Nuova libreria richiesta: `shapely`. Corretto un difetto dei pulsanti di download, che ricaricavano la pagina e a volte facevano perdere il nome della mappa HTML scaricata. Allineata al notebook 1.5.
