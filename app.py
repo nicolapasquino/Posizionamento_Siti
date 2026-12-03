@@ -3,14 +3,18 @@
 Avvio locale:   streamlit run app.py
 """
 import hashlib
+import io
 import re
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+import pandas as pd
 import streamlit as st
 
 import catasto_punti as cp
 
-VERSIONE = "1.5.1"
+VERSIONE = "1.7.0"
 
 st.set_page_config(page_title="Punti e Catasto", page_icon="🗺️", layout="wide")
 
@@ -18,6 +22,29 @@ st.set_page_config(page_title="Punti e Catasto", page_icon="🗺️", layout="wi
 # come separatore, che Excel in italiano apre in una sola colonna. Restano i pulsanti dell'app.
 st.markdown('<style>[data-testid="stElementToolbar"] button[aria-label="Download as CSV"]{display:none !important}</style>',
             unsafe_allow_html=True)
+
+
+def ora_italiana() -> str:
+    """Ora attuale in Italia, anche se il server usa un altro fuso orario (es. Community Cloud)."""
+    try:
+        return datetime.now(ZoneInfo("Europe/Rome")).strftime("%H:%M")
+    except Exception:  # fuso orario non disponibile sul server
+        return datetime.now().strftime("%H:%M")
+
+
+@st.cache_data(show_spinner=False, max_entries=10)
+def fogli_excel(dati: bytes) -> list:
+    """Nomi dei fogli di lavoro di un file Excel."""
+    try:
+        return pd.ExcelFile(io.BytesIO(dati), engine="calamine").sheet_names
+    except ImportError:  # python-calamine non installato
+        return pd.ExcelFile(io.BytesIO(dati)).sheet_names
+
+
+@st.cache_data(show_spinner=False, max_entries=10)
+def tabella_file(dati: bytes, nome_file: str, foglio):
+    """Il file così com'è (un foglio), per scegliere e verificare le colonne: letto una volta sola."""
+    return cp._leggi_tabella(dati, nome_file, foglio)
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
@@ -62,100 +89,305 @@ if file is None:
 
 dati = file.getvalue()
 impronta = hashlib.sha1(dati).hexdigest()
+NUMERA = "(nessuna: numera i punti P1, P2, …)"
+NESSUNA = "(nessuna)"
+
+
+def md(testo) -> str:
+    """Testo del file mostrato in un'etichetta Markdown senza che _ * [ ] ecc. lo formattino."""
+    return re.sub(r"([\\`*_\[\]{}<>#|~])", r"\\\1", str(testo))
+
+
+# Le scelte del riquadro sono conservate in una memoria propria (st.session_state["scelte_file"]), non nello
+# stato dei selettori: quello di un selettore che sparisce (cambiando file) e poi ricompare non è affidabile.
+# Per lo stesso motivo lo stato dei selettori degli altri file viene eliminato e ogni selettore riceve
+# sempre la voce da mostrare.
+memoria = st.session_state.setdefault("scelte_file", {})       # (impronta, foglio) -> {ruolo: colonna}
+memoria_fogli = st.session_state.setdefault("fogli_scelti", {})  # impronta -> foglio scelto
+firme = st.session_state.setdefault("firme_file", {})          # (impronta, foglio) -> colonne del file
+versioni = st.session_state.setdefault("versione_selettori", {})  # cambia quando l'app reimposta le scelte
+for vecchia in [k for k in st.session_state.keys() if str(k).startswith("foglio_") and impronta not in str(k)]:
+    del st.session_state[vecchia]
+
+# --- foglio di lavoro: per gli Excel con più fogli, il primo in cui si riconoscono le coordinate ---
 try:
-    colonne_file = cp.colonne_del_file(dati, file.name)
+    fogli = fogli_excel(dati) if file.name.lower().endswith((".xlsx", ".xls")) else []
+    if len(fogli) > 1:
+        chiave_foglio = f"foglio_{impronta}"
+        con_coordinate = [f for f in fogli
+                          if {"lat", "lon"} <= cp.riconosci_colonne(tabella_file(dati, file.name, f).columns).keys()]
+        foglio = memoria_fogli.get(impronta, (con_coordinate or fogli)[0])
+    else:
+        foglio = 0
+    tabella = tabella_file(dati, file.name, foglio)
 except Exception as e:  # file illeggibile
     st.error(f"Impossibile leggere il file: {e}")
     st.stop()
-
-# --- colonne da usare: riconosciute da sole, modificabili ---
+colonne_file = list(tabella.columns)
 auto = cp.riconosci_colonne(colonne_file)
-NUMERA = "(nessuna: numera i punti P1, P2, …)"
-NESSUNA = "(nessuna)"
-riquadro_colonne = st.expander("Colonne usate", expanded=not {"lat", "lon"} <= auto.keys())
-with riquadro_colonne:
-    st.caption("Riconosciute automaticamente: puoi sceglierne altre. "
-               "Le altre colonne del file restano com'erano e finiscono nei file scaricati.")
-    k1, k2, k3 = st.columns(3)
-    opzioni_nome = [NUMERA] + colonne_file
-    col_nome = k1.selectbox("Nome del punto", opzioni_nome, key=f"col_nome_{impronta}",
-                            index=opzioni_nome.index(auto["nome"]) if "nome" in auto else 0)
-    col_lat = k2.selectbox("Latitudine", colonne_file, key=f"col_lat_{impronta}", placeholder="scegli la colonna",
-                           index=colonne_file.index(auto["lat"]) if "lat" in auto else None)
-    col_lon = k3.selectbox("Longitudine", colonne_file, key=f"col_lon_{impronta}", placeholder="scegli la colonna",
-                           index=colonne_file.index(auto["lon"]) if "lon" in auto else None)
-if col_lat is None or col_lon is None:
-    st.warning("Indica nel riquadro «Colonne usate» quali colonne contengono latitudine e longitudine.")
-    st.stop()
+
+# --- scelte attuali: quelle fatte su questo file; per un file appena caricato, quelle fatte a mano su un file
+#     con le stesse colonne in questa sessione (A); altrimenti quelle automatiche ---
+# un nuovo nome dei selettori (versione) quando l'app reimposta le scelte: la pagina li ricrea da zero
+K = {r: f"col_{r}_{impronta}_{foglio}_v{versioni.get((impronta, foglio), 0)}"
+     for r in ("nome", "lat", "lon", "gruppo", "descrizione")}
+for vecchia in [k for k in st.session_state.keys() if str(k).startswith("col_") and k not in K.values()]:
+    del st.session_state[vecchia]
+opzioni_nome, opzioni = [NUMERA] + colonne_file, [NESSUNA] + colonne_file
+firma = tuple(colonne_file)                                   # file con le stesse colonne = stessa firma
+firme[(impronta, foglio)] = firma
+ricordate = st.session_state.setdefault("scelte_ricordate", {}).get(firma, {})
+di_questo_file = memoria.get((impronta, foglio), {})
+valide = {"nome": opzioni_nome, "lat": colonne_file, "lon": colonne_file, "gruppo": opzioni, "descrizione": opzioni}
+
+
+def valore(ruolo, predefinito):
+    for fonte in (di_questo_file, ricordate):
+        if fonte.get(ruolo) in valide[ruolo]:
+            return fonte[ruolo]
+    return predefinito
+
+
+def imposta(ruolo, colonna):
+    """Una scelta fatta dall'utente: vale per questo file e viene ricordata per i file con le stesse colonne."""
+    memoria.setdefault((impronta, foglio), {})[ruolo] = colonna
+    st.session_state["scelte_ricordate"].setdefault(firma, {})[ruolo] = colonna
+
+
+def ricorda(ruolo):
+    """Chiamata quando l'utente cambia un selettore."""
+    imposta(ruolo, st.session_state[K[ruolo]])
+
+
+def nuovi_selettori():
+    versioni[(impronta, foglio)] = versioni.get((impronta, foglio), 0) + 1
+
+
+def scelte_automatiche():
+    """Dimentica le scelte fatte a mano per tutti i file con queste colonne."""
+    st.session_state["scelte_ricordate"].pop(firma, None)
+    for file_foglio in [f for f, c in firme.items() if c == firma]:
+        memoria.pop(file_foglio, None)
+    nuovi_selettori()
+
+
+def scegli_foglio():
+    memoria_fogli[impronta] = st.session_state[chiave_foglio]
+
+
+col_nome = valore("nome", auto.get("nome", NUMERA))
+col_lat, col_lon = valore("lat", auto.get("lat")), valore("lon", auto.get("lon"))
 scelte = {"nome": None if col_nome == NUMERA else col_nome, "lat": col_lat, "lon": col_lon}
 
-try:
-    punti, scartati, avvisi = cp.leggi_punti(dati, file.name, colonne=scelte)
-except Exception as e:  # colonne non valide
-    st.error(f"Impossibile leggere il file: {e}")
-    st.stop()
+punti, scartati, avvisi, problema = None, None, [], None
+usate = [c for c in scelte.values() if c]
+if col_lat is None or col_lon is None:
+    problema = "Indica quali colonne contengono latitudine e longitudine."
+elif len(set(usate)) < len(usate):
+    problema = "La stessa colonna è indicata per più usi: nome, latitudine e longitudine devono essere colonne diverse."
+else:
+    try:
+        punti, scartati, avvisi = cp.leggi_punti(dati, file.name, foglio_excel=foglio, colonne=scelte)
+    except Exception as e:
+        problema = f"Impossibile leggere i punti: {e}"
+    if col_nome == NUMERA and "nome" in auto:  # numerazione scelta di proposito: non è un problema da segnalare
+        avvisi = [a for a in avvisi if not a.startswith("Nessuna colonna con il nome")]
 
-# --- colonne per la mappa: colori per gruppo e descrizione (non richiedono una nuova elaborazione) ---
-gruppo_auto, descrizione_auto = cp.scegli_colonne_mappa(punti)
-originali = punti.attrs.get("colonne_originali", {})
-with riquadro_colonne:
+gruppo = descrizione = None
+col_gruppo = col_descrizione = NESSUNA
+if punti is not None:
+    gruppo_auto, descrizione_auto = cp.scegli_colonne_mappa(punti)
+    originali = punti.attrs.get("colonne_originali", {})
+    col_gruppo = valore("gruppo", originali.get(gruppo_auto, gruppo_auto) if gruppo_auto else NESSUNA)
+    col_descrizione = valore("descrizione", originali.get(descrizione_auto, descrizione_auto) if descrizione_auto else NESSUNA)
+    try:
+        gruppo, descrizione = cp.scegli_colonne_mappa(punti, None if col_gruppo == NESSUNA else col_gruppo,
+                                                      None if col_descrizione == NESSUNA else col_descrizione)
+    except ValueError:  # es. una colonna che non è tra i punti
+        gruppo, descrizione = gruppo_auto, descrizione_auto
+invertite = punti is not None and len(punti) > 0 and \
+    (punti["lat"].between(6, 19) & punti["lon"].between(35, 48)).mean() > 0.5
+
+
+# --- verifiche mostrate sotto ogni scelta ---
+def esempio(serie):
+    piena = serie[serie.notna() & (serie.astype(str).str.strip() != "")]
+    return piena.iloc[0] if len(piena) else None
+
+
+def verifica_nome():
+    n = len(tabella)
+    if col_nome == NUMERA:
+        return f"I punti saranno numerati P1, P2, … P{n}."
+    s = tabella[col_nome]
+    distinti, vuoti = s.nunique(dropna=True), int(s.isna().sum())
+    testo = f"es. «{md(cp._accorcia(cp._testo(esempio(s)), 40))}» · {distinti} valori diversi su {n} righe"
+    if distinti < n - vuoti:
+        testo += " (si ripetono: utili per i colori)"
+    return testo + (f" · :orange[{vuoti} vuoti]" if vuoti else "")
+
+
+def verifica_coordinata(colonna, minimo, massimo):
+    if not colonna:
+        return ""
+    s = tabella[colonna]
+    gradi = s.map(cp.gradi_decimali)
+    validi = gradi.notna()
+    letti, n = int(validi.sum()), len(s)
+    fuori = int((~gradi[validi].between(minimo, massimo)).sum())
+    es = esempio(s)
+    if es is None:
+        testo = "colonna vuota"
+    elif cp.gradi_decimali(es) is None:
+        testo = f"es. «{md(cp._accorcia(str(es), 30))}»: non leggibile"
+    else:
+        testo = f"es. «{md(cp._accorcia(str(es), 30))}» → {cp._numero(cp.gradi_decimali(es), 6)}"
+    stato = f"{letti} su {n} leggibili" + (f", {fuori} fuori dall'Italia" if fuori else "")
+    colore = "green" if letti == n and not fuori else "orange" if letti else "red"
+    return f"{testo} · :{colore}[{stato}]"
+
+
+def verifica_gruppo():
+    if not gruppo:
+        return "Tutti i punti dello stesso colore (rosso)."
+    gruppi = punti[gruppo].map(cp._testo).nunique()
+    testo = f"{gruppi} gruppi, ognuno con il suo colore"
+    return testo + (f" · :orange[oltre {len(cp._COLORI_GRUPPI)} i colori si ripetono]" if gruppi > len(cp._COLORI_GRUPPI) else "")
+
+
+def verifica_descrizione():
+    if not descrizione:
+        return "Nessuna descrizione nel popup."
+    return f"es. «{md(cp._accorcia(cp._testo(esempio(punti[descrizione])), 50))}»"
+
+
+def scambia_coordinate():
+    imposta("lat", col_lon)
+    imposta("lon", col_lat)
+    nuovi_selettori()
+
+
+def selettore(dove, etichetta, opzioni_ruolo, ruolo, attuale, **kw):
+    """Selectbox che mostra sempre la scelta attuale; quando l'utente la cambia, viene ricordata
+    per questo file e per i file con le stesse colonne."""
+    indice = opzioni_ruolo.index(attuale) if attuale in opzioni_ruolo else None
+    return dove.selectbox(etichetta, opzioni_ruolo, index=indice, key=K[ruolo], on_change=ricorda, args=(ruolo,), **kw)
+
+
+# --- riquadro: riepilogo nel titolo, aperto da solo quando c'è qualcosa da controllare ---
+da_controllare = bool(problema or avvisi or (scartati is not None and len(scartati)) or (punti is not None and punti.empty))
+parti = ([f"foglio «{md(foglio)}»"] if len(fogli) > 1 else []) + [
+    "nome = " + ("numerazione P1, P2, …" if col_nome == NUMERA else md(col_nome)),
+    f"lat = {md(col_lat) if col_lat else '?'}", f"lon = {md(col_lon) if col_lon else '?'}"]
+if col_gruppo != NESSUNA:
+    parti.append(f"colori per {md(col_gruppo)}")
+if col_descrizione != NESSUNA:
+    parti.append(f"descrizione = {md(col_descrizione)}")
+if ricordate:
+    parti.append("scelte ricordate")
+with st.expander(("⚠️ " if da_controllare else "") + "Colonne usate: " + " · ".join(parti), expanded=da_controllare):
+    st.caption("Riconosciute automaticamente: puoi sceglierne altre. Nome, colori e descrizione si aggiornano "
+               "subito; cambiare foglio, latitudine o longitudine richiede una nuova elaborazione. "
+               "Le altre colonne del file restano com'erano e finiscono nei file scaricati.")
+    if ricordate:
+        r1, r2 = st.columns([3, 1])
+        r1.info("Alcune scelte sono state fatte a mano su un file con le stesse colonne e vengono ricordate "
+                "per tutta la sessione.")
+        r2.button("Torna alle scelte automatiche", on_click=scelte_automatiche, width="stretch")
+    if len(fogli) > 1:
+        if st.session_state.get(chiave_foglio, foglio) != foglio:
+            del st.session_state[chiave_foglio]
+        st.selectbox("Foglio di lavoro", fogli, index=fogli.index(foglio), key=chiave_foglio, on_change=scegli_foglio)
+    k1, k2, k3 = st.columns(3)
+    selettore(k1, "Nome del punto", opzioni_nome, "nome", col_nome)
+    k1.caption(verifica_nome())
+    selettore(k2, "Latitudine", colonne_file, "lat", col_lat, placeholder="scegli la colonna")
+    k2.caption(verifica_coordinata(col_lat, 35, 48))
+    selettore(k3, "Longitudine", colonne_file, "lon", col_lon, placeholder="scegli la colonna")
+    k3.caption(verifica_coordinata(col_lon, 6, 19))
+    if invertite:
+        st.button("Scambia latitudine e longitudine", on_click=scambia_coordinate)
     k4, k5 = st.columns(2)
-    opzioni = [NESSUNA] + colonne_file
-    predefinito = lambda c: opzioni.index(originali.get(c, c)) if c and originali.get(c, c) in opzioni else 0
-    col_gruppo = k4.selectbox("Colora i punti per", opzioni, index=predefinito(gruppo_auto), key=f"col_gruppo_{impronta}",
-                              help="I punti con lo stesso valore hanno lo stesso colore; la legenda è nel pannello dei "
-                                   "layer della mappa. Di solito: il nome, quando si ripete (es. più candidati per sito).")
-    col_descrizione = k5.selectbox("Descrizione del punto", opzioni, index=predefinito(descrizione_auto),
-                                   key=f"col_descrizione_{impronta}",
-                                   help="Compare nel popup, passando sopra il segnaposto e nell'elenco dei centri del cerchio.")
-try:
-    gruppo, descrizione = cp.scegli_colonne_mappa(punti, None if col_gruppo == NESSUNA else col_gruppo,
-                                                  None if col_descrizione == NESSUNA else col_descrizione)
-except ValueError:  # es. scelta la colonna di latitudine o longitudine
-    gruppo, descrizione = gruppo_auto, descrizione_auto
+    selettore(k4, "Colora i punti per", opzioni, "gruppo", col_gruppo, disabled=punti is None,
+              help="I punti con lo stesso valore hanno lo stesso colore; la legenda è nel pannello dei "
+                   "layer della mappa. Di solito: il nome, quando si ripete (es. più candidati per sito).")
+    if punti is not None:
+        k4.caption(verifica_gruppo())
+    selettore(k5, "Descrizione del punto", opzioni, "descrizione", col_descrizione, disabled=punti is None,
+              help="Compare nel popup, passando sopra il segnaposto e nell'elenco dei centri del cerchio.")
+    if punti is not None:
+        k5.caption(verifica_descrizione())
+    if problema:
+        st.error(problema)
+    for a in avvisi:
+        st.warning(a)
+    if scartati is not None and len(scartati):
+        st.warning(f"{len(scartati)} righe senza coordinate valide sono state scartate:")
+        st.dataframe(cp.con_nomi_originali(scartati), hide_index=True)
 
-for a in avvisi:
-    st.warning(a)
-if len(scartati):
-    st.warning(f"{len(scartati)} righe senza coordinate valide sono state scartate:")
-    st.dataframe(cp.con_nomi_originali(scartati), hide_index=True)
+if problema:
+    st.stop()
 if punti.empty:
-    st.error("Nessun punto con coordinate valide.")
+    st.error("Nessun punto con coordinate valide: controlla le colonne nel riquadro «Colonne usate».")
     st.stop()
 if len(punti) > cp.MAX_PUNTI:
     st.error(f"Il file contiene {len(punti)} punti: il massimo è {cp.MAX_PUNTI}. Dividilo in più file.")
     st.stop()
 
-# --- elaborazione (una sola volta per file e opzione; i pulsanti di download non la ripetono) ---
-chiave = (impronta, interroga, tuple(scelte.items()))
-if st.session_state.get("chiave") != chiave:
-    st.info(f"{len(punti)} punti letti.")
-    if not st.button("Elabora", type="primary"):
-        st.stop()
+# --- elaborazione: solo per file, foglio, coordinate o scelta del Catasto mai elaborati in questa sessione ---
+# (nome, colori e descrizione no: i risultati del Catasto dipendono solo dalle coordinate). I risultati
+# degli ultimi RISULTATI_RICORDATI file restano in memoria (B): ricaricando un file non si rielabora.
+RISULTATI_RICORDATI = 5
+salvati = st.session_state.setdefault("risultati_salvati", {})
+chiave = (impronta, foglio, interroga, col_lat, col_lon)
+rielabora = st.session_state.pop("rielabora", None) == chiave
+if chiave not in salvati or rielabora:
+    if not rielabora:
+        st.info(f"{len(punti)} punti letti.")
+        if not st.button("Elabora", type="primary"):
+            st.stop()
     risultato = punti
     if interroga:
         barra = st.progress(0.0, text="Interrogazione del Catasto…")
         risultato = cp.arricchisci(
             punti, avanzamento=lambda i, n: barra.progress(i / n, text=f"Interrogazione del Catasto: {i} di {n}"))
         barra.empty()
-    st.session_state.update(chiave=chiave, risultato=risultato)
+    salvati.pop(chiave, None)
+    salvati[chiave] = {"risultato": risultato, "ora": ora_italiana()}
+    while len(salvati) > RISULTATI_RICORDATI:          # dimentica il più vecchio
+        salvati.pop(next(iter(salvati)))
     st.rerun()  # ridisegna la pagina senza il pulsante Elabora
 
-risultato = st.session_state["risultato"]
+# i punti con le scelte attuali (es. un altro nome) e i risultati del Catasto già ottenuti per le stesse righe
+salvato = salvati[chiave]["risultato"]
+risultato = punti.copy()
+if len(salvato) == len(risultato):
+    for c in cp.COLONNE_CATASTO:
+        if c in salvato.columns:
+            risultato[c] = salvato[c].to_numpy()
+else:  # non dovrebbe accadere: stesso file, foglio e coordinate danno le stesse righe
+    risultato = salvato
 
 errori = cp.con_errore(risultato)
 if errori.any():
-    st.warning(f"Per {int(errori.sum())} punti il server del Catasto non ha risposto correttamente.")
+    n_errori = int(errori.sum())
+    st.warning(f"Per {n_errori} {'punto' if n_errori == 1 else 'punti'} il server del Catasto non ha risposto correttamente.")
     if st.button("Riprova questi punti"):
         barra = st.progress(0.0, text="Nuovo tentativo…")
         risultato = cp.arricchisci(
             risultato, righe=errori,
             avanzamento=lambda i, n: barra.progress(i / n, text=f"Nuovo tentativo: {i} di {n}"))
-        st.session_state["risultato"] = risultato
+        salvati[chiave]["risultato"] = risultato
         st.rerun()
 
 # --- risultati ---
 st.subheader(f"Risultati ({len(risultato)} punti)")
+if interroga:
+    t1, t2 = st.columns([3, 1])
+    t1.caption(f"Risultati del Catasto ottenuti alle {salvati[chiave]['ora']}: ricaricando questo file in questa "
+               "sessione ricompaiono subito, senza nuove interrogazioni.")
+    t2.button("Rielabora", width="stretch", help="Interroga di nuovo il Catasto per tutti i punti",
+              on_click=lambda: st.session_state.update(rielabora=chiave))
 # prima le colonne principali: sullo smartphone si vedono senza scorrere la tabella di lato;
 # le colonne del file con i loro nomi originali (es. "Codice Sito")
 da_mostrare = cp.con_nomi_originali(risultato)
@@ -174,8 +406,8 @@ d2.download_button("Scarica CSV", cp.csv_bytes(risultato), f"{base}_con_catasto.
                    mime="text/csv", width="stretch", on_click="ignore")
 st.caption("Il CSV usa il punto e virgola come separatore e la virgola decimale: si apre direttamente con Excel in italiano.")
 
-# --- cerchio intorno a uno dei punti ---
-cerchio = None
+# --- cerchio intorno a uno dei punti: comandi sopra la mappa, elenco delle particelle sotto ---
+cerchio, tab_part = None, None
 st.subheader("Cerchio intorno a un punto")
 if st.toggle("Disegna sulla mappa un cerchio con centro in uno dei punti", key="cerchio_attivo"):
     c1, c2 = st.columns([3, 1])
@@ -200,29 +432,13 @@ if st.toggle("Disegna sulla mappa un cerchio con centro in uno dei punti", key="
             with st.spinner("Scarico le particelle dal Catasto…"):
                 tab_part, geo_part = particelle_nel_cerchio(lat, lon, raggio)
         except Exception as e:  # servizio non raggiungibile o in errore
+            tab_part = None
             st.error(f"Non è stato possibile scaricare le particelle: {e}")
         else:
             cerchio["particelle"] = geo_part
             intere = int((tab_part["interamente_dentro"] == "sì").sum())
-            st.markdown(f"**{len(tab_part)} particelle** cadono nel cerchio, {intere} per intero. "
-                        "Aree e distanze sono calcolate sulla mappa catastale: non sono le superfici catastali ufficiali.")
-            prime_p = ["particella", "foglio", "quota_nel_cerchio_pct", "area_nel_cerchio_m2", "area_m2",
-                       "interamente_dentro", "distanza_dal_centro_m"]
-            st.dataframe(tab_part, hide_index=True, width="stretch",
-                         column_order=prime_p + [c for c in tab_part.columns if c not in prime_p],
-                         column_config={"quota_nel_cerchio_pct": "% nel cerchio", "area_nel_cerchio_m2": "m² nel cerchio",
-                                        "area_m2": "area m²", "interamente_dentro": "per intero",
-                                        "distanza_dal_centro_m": "distanza dal centro (m)"})
-            if st.checkbox("Esporta l'elenco delle particelle"):
-                da_esportare = cp.particelle_da_esportare(tab_part, nome, lat, lon, raggio)
-                breve = re.sub(r"[^\w-]+", "_", nome).strip("_")[:40]
-                nome_file = f"{base}_particelle_{breve}_{raggio}m"
-                d1, d2 = st.columns(2)
-                d1.download_button("Scarica particelle (Excel)", cp.excel_bytes(da_esportare), f"{nome_file}.xlsx",
-                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                   width="stretch", on_click="ignore")
-                d2.download_button("Scarica particelle (CSV)", cp.csv_bytes(da_esportare), f"{nome_file}.csv",
-                                   mime="text/csv", width="stretch", on_click="ignore")
+            st.markdown(f"**{len(tab_part)} particelle** nel cerchio, {intere} per intero: "
+                        "l'elenco è sotto la mappa.")
 
 html_mappa = cp.crea_mappa(risultato, cerchio, gruppo, descrizione).get_root().render()
 if hasattr(st, "iframe"):
@@ -236,3 +452,24 @@ m1, _, _ = st.columns(3)
 m1.download_button("Scarica mappa (HTML)", html_mappa.encode("utf-8"), f"{base}_mappa.html",
                    mime="text/html", width="stretch", on_click="ignore")
 st.caption("La mappa HTML si apre con qualsiasi browser, senza installare nulla.")
+
+# --- elenco delle particelle nel cerchio, con i suoi download subito sotto ---
+if tab_part is not None:
+    st.subheader(f"Particelle nel cerchio di {raggio} m intorno a {nome}")
+    st.caption("Aree e distanze sono calcolate sulla mappa catastale: non sono le superfici catastali ufficiali.")
+    prime_p = ["particella", "foglio", "quota_nel_cerchio_pct", "area_nel_cerchio_m2", "area_m2",
+               "interamente_dentro", "distanza_dal_centro_m"]
+    st.dataframe(tab_part, hide_index=True, width="stretch",
+                 column_order=prime_p + [c for c in tab_part.columns if c not in prime_p],
+                 column_config={"quota_nel_cerchio_pct": "% nel cerchio", "area_nel_cerchio_m2": "m² nel cerchio",
+                                "area_m2": "area m²", "interamente_dentro": "per intero",
+                                "distanza_dal_centro_m": "distanza dal centro (m)"})
+    da_esportare = cp.particelle_da_esportare(tab_part, nome, lat, lon, raggio)
+    breve = re.sub(r"[^\w-]+", "_", nome).strip("_")[:40]
+    nome_file = f"{base}_particelle_{breve}_{raggio}m"
+    p1, p2, _ = st.columns(3)
+    p1.download_button("Scarica particelle (Excel)", cp.excel_bytes(da_esportare), f"{nome_file}.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       width="stretch", on_click="ignore")
+    p2.download_button("Scarica particelle (CSV)", cp.csv_bytes(da_esportare), f"{nome_file}.csv",
+                       mime="text/csv", width="stretch", on_click="ignore")

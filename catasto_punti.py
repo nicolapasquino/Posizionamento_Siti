@@ -1,6 +1,6 @@
 """Funzioni comuni della web app: lettura dei punti, interrogazione del Catasto, mappa, esportazione.
 
-Stessa logica di mappa_punti_v1.7.ipynb: le funzioni sono copiate identiche nel notebook,
+Stessa logica di mappa_punti_v1.7.1.ipynb: le funzioni sono copiate identiche nel notebook,
 quindi ogni modifica va riportata in entrambi (aggiornando le versioni).
 Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 """
@@ -162,10 +162,12 @@ def leggi_punti(dati: bytes, nome_file: str, foglio_excel=0, colonne=None) -> tu
     if len(set(scelte.values())) < len(scelte):
         raise ValueError("La stessa colonna è indicata per più usi (nome, latitudine, longitudine)")
 
-    # una colonna che si chiama già nome, lat o lon ma non è quella scelta cambia nome
-    df = df.rename(columns={c: f"{c} (file)" for c in df.columns if c in ("nome", "lat", "lon") and scelte.get(c) != c})
-    df = df.rename(columns={col: std for std, col in scelte.items()})
+    # una colonna che si chiama già nome, lat o lon ma non è quella scelta cambia nome (es. "lat (file)"),
+    # e la scelta la segue: così funziona anche lo scambio, latitudine = "lon" e longitudine = "lat"
     originali = {std: col for std, col in scelte.items() if col != std}
+    spostate = {c: f"{c} (file)" for c in df.columns if c in ("nome", "lat", "lon") and scelte.get(c) != c}
+    df = df.rename(columns=spostate)
+    df = df.rename(columns={spostate.get(col, col): std for std, col in scelte.items()})
 
     avvisi = []
     if "nome" not in scelte:

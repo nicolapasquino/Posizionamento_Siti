@@ -1,8 +1,8 @@
-# Punti su mappa e Catasto – web app (versione 1.5.1)
+# Punti su mappa e Catasto – web app (versione 1.7.0)
 
 Web app che riceve un file **CSV o Excel** con le colonne `nome`, `lat`, `lon` (gradi decimali, WGS84), mostra i punti su una mappa OpenStreetMap con i fogli e le particelle catastali e, per ogni punto, ricava **comune (codice Belfiore), foglio e particella**. I risultati si scaricano come Excel, CSV o mappa HTML.
 
-Usa la stessa logica di `mappa_punti_v1.7.ipynb`. Chi la usa ha bisogno solo di un browser.
+Usa la stessa logica di `mappa_punti_v1.7.1.ipynb`. Chi la usa ha bisogno solo di un browser.
 
 ## Contenuto
 
@@ -45,13 +45,14 @@ Le istruzioni passo passo sono in **`GUIDA_PUBBLICAZIONE.md`**, per due modalit�
 - Oppure Excel (`.xlsx`).
 - Colonne: una per il nome del punto e due per latitudine e longitudine. Vengono riconosciute ignorando maiuscole, accenti, spazi e punteggiatura: per il nome `nome`, `name`, `Codice Sito`, `codice`, `id`, …; per le coordinate `lat`/`Latitudine`, `lon`/`lng`/`Longitudine` e nomi che iniziano così (es. `Latitudine WGS84`). Nel riquadro **Colonne usate** si possono scegliere a mano. Senza colonna del nome i punti vengono numerati P1, P2, …
 - Il file può contenere altre colonne: restano con il loro nome e finiscono nei file scaricati.
+- Riquadro **Colonne usate**: il titolo riassume le scelte anche da chiuso; sotto ogni scelta c'è una verifica (un valore di esempio e quante coordinate sono leggibili); si apre da solo quando c'è qualcosa da controllare (colonne mancanti, coordinate illeggibili, latitudine e longitudine invertite, con un pulsante per scambiarle). Per gli Excel con più fogli si sceglie il foglio, proposto quello in cui si riconoscono le coordinate. Cambiare nome, colori o descrizione non richiede una nuova elaborazione né nuove interrogazioni al Catasto.
 - Coordinate in gradi decimali, anche con la virgola o il simbolo ° (`40,7869`, `40.791516°`), oppure in gradi, primi e secondi (`40°47'29.5"N`).
 - L'app avvisa se lat e lon sembrano invertite o se ci sono punti fuori dall'Italia.
 - Massimo 1000 punti per file (`MAX_PUNTI` in `catasto_punti.py`).
 
 ## File di uscita
 
-I pulsanti di Excel e CSV sono subito sotto la tabella dei risultati, quello della mappa subito sotto la mappa, quelli delle particelle sotto la loro tabella.
+I pulsanti di Excel e CSV sono subito sotto la tabella dei risultati, quello della mappa subito sotto la mappa, quelli delle particelle nel cerchio sotto la loro tabella, che sta sotto la mappa.
 
 - **Excel** e **CSV** (separatore `;`, virgola decimale, per Excel in italiano) con le colonne aggiunte `comune_belfiore`, `foglio`, `allegato`, `sviluppo`, `particella`, `rif_catastale`, `note`.
 - **Mappa HTML** interattiva: si apre con qualsiasi browser, senza installare nulla.
@@ -61,6 +62,7 @@ Nella mappa i fogli compaiono da zoom 12, le particelle da zoom 17 e i numeri di
 
 ## Cose da sapere
 
+- **Più file nella stessa sessione**: si carica un file alla volta. Le scelte fatte a mano nel riquadro «Colonne usate» vengono ricordate e riapplicate ai file con le stesse colonne (pulsante «Torna alle scelte automatiche» per dimenticarle); i risultati del Catasto degli ultimi 5 file elaborati restano in memoria, quindi ricaricando un file già elaborato ricompaiono subito (pulsante «Rielabora» per interrogare di nuovo il Catasto). Tutto vale finché la pagina resta aperta: chiudendola o ricaricandola si riparte da zero.
 - **Colori per gruppo e descrizione**: se i nomi dei punti si ripetono (es. più candidati per lo stesso codice sito), i punti dello stesso gruppo hanno lo stesso colore; il pannello dei layer della mappa fa da legenda, con la denominazione del gruppo e il numero di punti, e permette di spegnere ogni gruppo. Una colonna di descrizione (es. «Indirizzo / Descrizione») compare nel popup, passando sopra il segnaposto e nell'elenco dei centri del cerchio. Entrambe si scelgono nel riquadro **Colonne usate**.
 - **Cerchio intorno a un punto**: sotto i risultati si sceglie uno dei punti come centro e il raggio in metri (fino a 50 km). Con raggio fino a 500 m si possono includere le particelle che cadono nel cerchio, scaricate dal servizio WFS del Catasto (strade e acque escluse), ed esportarne l'elenco. Aree e distanze sono calcolate sulla mappa catastale e non sono le superfici catastali ufficiali.
 - **Errori del server catastale**: circa metà delle connessioni riceve sempre un errore. L'app lo riconosce e riprova fino a 10 volte per richiesta. Se un punto resta in errore, compare il pulsante **Riprova questi punti**.
@@ -68,13 +70,16 @@ Nella mappa i fogli compaiono da zoom 12, le particelle da zoom 17 e i numeri di
 - **Precisione**: il risultato dipende dalla precisione delle coordinate (con 4 decimali circa ±5 m) e dalla cartografia catastale. È indicativo e non sostituisce una visura.
 - **Smartphone e tablet**: la pagina si adatta allo schermo. Sulla mappa un dito scorre la pagina e due dita spostano la mappa; a schermo intero un dito sposta la mappa. Nella tabella nome, foglio e particella sono le prime colonne.
 - **Riservatezza**: le coordinate vengono inviate al servizio dell'Agenzia delle Entrate e passano per il server che ospita l'app.
-- **Codice condiviso con il notebook**: le funzioni di `catasto_punti.py` sono copiate identiche in `mappa_punti_v1.7.ipynb`. Ogni modifica va riportata in entrambi, aggiornando le versioni.
+- **Codice condiviso con il notebook**: le funzioni di `catasto_punti.py` sono copiate identiche in `mappa_punti_v1.7.1.ipynb`. Ogni modifica va riportata in entrambi, aggiornando le versioni.
 - Il servizio non copre le province di Trento e Bolzano (catasto tavolare).
 
 Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 
 ## Storico revisioni
 
+- **1.7.0** – Memoria della sessione: le scelte fatte a mano nel riquadro «Colonne usate» valgono anche per gli altri file con le stesse colonne, con il pulsante «Torna alle scelte automatiche»; i risultati del Catasto degli ultimi 5 file elaborati restano in memoria e ricaricando un file non serve rielaborarlo, con l'ora dei risultati e il pulsante «Rielabora». Le scelte sono conservate dall'app e non più nello stato dei selettori di Streamlit, che cambiando file poteva mostrare valori sbagliati. Solo interfaccia: il notebook resta alla 1.7.1.
+- **1.6.0** – Riquadro «Colonne usate» migliorato: riepilogo delle scelte nel titolo; verifica sotto ogni scelta (esempio e numero di coordinate leggibili); apertura automatica con avvisi ed errori al suo interno quando c'è qualcosa da controllare, con il pulsante «Scambia latitudine e longitudine»; scelta del foglio per gli Excel con più fogli. Cambiare nome, colori o descrizione non richiede più di rielaborare né di interrogare di nuovo il Catasto. Corretto un errore di lettura quando latitudine e longitudine venivano scambiate tra le colonne «lat» e «lon». Allineata al notebook 1.7.1.
+- **1.5.2** – Elenco delle particelle nel cerchio spostato sotto la mappa, con i pulsanti di download subito sotto; sopra la mappa restano i comandi del cerchio e una riga di riepilogo. Tolta la casella «Esporta l'elenco delle particelle»: i pulsanti di download compaiono direttamente. Solo interfaccia: il notebook resta alla 1.7.
 - **1.5.1** – Pulsanti «Scarica Excel» e «Scarica CSV» spostati subito sotto la tabella dei risultati; «Scarica mappa (HTML)» resta sotto la mappa. Nascosto il «Download as CSV» della barra delle tabelle di Streamlit, che produceva un CSV con la virgola come separatore. Solo interfaccia: il notebook resta alla 1.7.
 - **1.5.0** – Punti colorati per gruppo con legenda nel pannello dei layer (gruppi accendibili e spegnibili); descrizione del punto nel popup, nell'etichetta del segnaposto e nell'elenco dei centri del cerchio; scelta di entrambe nel riquadro «Colonne usate». Lettura dei file Excel molto più veloce con la libreria `python-calamine` (un file di 2,8 MB passa da circa 6 secondi a meno di uno). Allineata al notebook 1.7.
 - **1.4.0** – File con più colonne: riconoscimento automatico di nome, latitudine e longitudine anche con intestazioni come «Codice Sito», «Latitudine», «Longitudine», con possibilità di sceglierle a mano; coordinate anche con il simbolo ° e in gradi, primi e secondi; le colonne del file mantengono il loro nome nella tabella e nei file scaricati; nell'elenco dei centri del cerchio i punti sono numerati, per distinguere quelli con lo stesso nome. Allineata al notebook 1.6.
