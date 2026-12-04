@@ -1,6 +1,6 @@
 """Funzioni comuni della web app: lettura dei punti, interrogazione del Catasto, mappa, esportazione.
 
-Stessa logica di mappa_punti_v1.7.1.ipynb: le funzioni sono copiate identiche nel notebook,
+Stessa logica di mappa_punti_v1.9.ipynb: le funzioni sono copiate identiche nel notebook,
 quindi ogni modifica va riportata in entrambi (aggiornando le versioni).
 Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 """
@@ -447,6 +447,182 @@ def arricchisci(df: pd.DataFrame, righe=None, avanzamento=None) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
+# Riepilogo degli impianti (file come quelli ARPAC: una riga per antenna)
+# ---------------------------------------------------------------------------
+# colonne del riepilogo, riconosciute dal nome normalizzato (come in riconosci_colonne): prima i nomi
+# uguali a un alias, poi quelli che iniziano con un alias (es. "Altezza centro elettrico [m]")
+COLONNE_IMPIANTI = {
+    "gestore": ("gestore", "operatore", "operator", "carrier", "titolare"),
+    "sistema": ("sistema", "tecnologia", "technology"),
+    "frequenza": ("frequenza", "frequency", "freq"),
+    "altezza": ("altezzacentroelettrico", "altezza", "height"),
+    "azimut": ("azimut", "azimuth"),
+}
+# valori plausibili (frequenze in MHz, altezze in metri, azimut in gradi da Nord): gli altri sono segnalati
+# da valori_anomali ed esclusi dai calcoli
+LIMITI_IMPIANTI = {"frequenza": (1, 100_000), "altezza": (0, 200), "azimut": (0, 360)}
+
+
+def riconosci_colonne_impianti(colonne, escluse=()) -> dict:
+    """Colonne del riepilogo, es. {"gestore": "Gestore", "sistema": "Sistema", "frequenza": "Frequenza",
+    "altezza": "Altezza centro elettrico [m]", "azimut": "Azimut"}; quelle non trovate mancano.
+    `escluse`: colonne già usate per altro (nome, coordinate)."""
+    colonne = [c for c in colonne if c not in set(escluse)]
+    norm = {c: _normalizza(c) for c in colonne}
+    scelte = {}
+    for ruolo, alias in COLONNE_IMPIANTI.items():
+        libere = [c for c in colonne if c not in scelte.values()]
+        trovata = next((c for a in alias for c in libere if norm[c] == a), None)
+        if trovata is None:
+            trovata = next((c for a in alias for c in libere if norm[c].startswith(a)), None)
+        if trovata is not None:
+            scelte[ruolo] = trovata
+    return scelte
+
+
+def _numeri(serie: pd.Series) -> pd.Series:
+    return serie.map(numero).astype(float)
+
+
+def _distinti(serie: pd.Series) -> list:
+    """Valori di testo distinti e non vuoti, in ordine alfabetico."""
+    return sorted({_testo(v).strip() for v in serie} - {""}, key=str.casefold)
+
+
+def _elenco_numeri(valori) -> str:
+    """Numeri distinti in ordine crescente, senza separatore delle migliaia: "694, 1800, 3700, 27000"."""
+    distinti = sorted({float(v) for v in valori if pd.notna(v)})
+    return ", ".join(str(int(v)) if v.is_integer() else f"{v:.1f}".replace(".", ",") for v in distinti)
+
+
+def _valori_validi(df: pd.DataFrame, colonne: dict, ruolo: str):
+    """Valori numerici della colonna del ruolo, con NaN al posto di quelli illeggibili o non plausibili;
+    None se la colonna non è indicata."""
+    if not colonne.get(ruolo):
+        return None
+    valori = _numeri(df[colonne[ruolo]])
+    minimo, massimo = LIMITI_IMPIANTI[ruolo]
+    return valori.where(valori.between(minimo, massimo))
+
+
+def valori_anomali(df: pd.DataFrame, colonne: dict) -> pd.DataFrame:
+    """Valori di frequenza, altezza e azimut illeggibili o fuori da LIMITI_IMPIANTI (es. un'altezza di 14403 m,
+    probabilmente 14,403 scritto senza virgola): una riga per valore. Restano nel file, ma il riepilogo
+    non li usa. `colonne`: come da riconosci_colonne_impianti."""
+    righe = []
+    for ruolo, (minimo, massimo) in LIMITI_IMPIANTI.items():
+        colonna = colonne.get(ruolo)
+        if not colonna:
+            continue
+        testo = df[colonna].map(_testo).str.strip()
+        valori = _numeri(df[colonna])
+        illeggibili = (testo != "") & valori.isna()
+        fuori = valori.notna() & ~valori.between(minimo, massimo)
+        for i in df.index[illeggibili | fuori]:
+            righe.append({"Nome": _testo(df.at[i, "nome"]),
+                          "Gestore": _testo(df.at[i, colonne["gestore"]]) if colonne.get("gestore") else "",
+                          "Colonna": colonna, "Valore": testo[i],
+                          "Problema": "non è un numero" if illeggibili[i]
+                                      else f"fuori dall'intervallo {_numero(minimo)}–{_numero(massimo)}"})
+    return pd.DataFrame(righe, columns=["Nome", "Gestore", "Colonna", "Valore", "Problema"])
+
+
+def filtra_impianti(df: pd.DataFrame, colonne: dict, gestori=None, sistemi=None, frequenze=None) -> pd.DataFrame:
+    """Le righe dei gestori, dei sistemi e delle frequenze indicati (None o vuoto = tutti), con gli
+    indici e gli attrs dei punti."""
+    tenute = pd.Series(True, index=df.index)
+    for ruolo, scelti in (("gestore", gestori), ("sistema", sistemi)):
+        if scelti and colonne.get(ruolo):
+            tenute &= df[colonne[ruolo]].map(_testo).str.strip().isin({str(v).strip() for v in scelti})
+    if frequenze and colonne.get("frequenza"):
+        tenute &= _numeri(df[colonne["frequenza"]]).isin([float(f) for f in frequenze])
+    out = df[tenute].copy()
+    out.attrs = dict(df.attrs)
+    return out
+
+
+def valori_per_filtro(df: pd.DataFrame, colonne: dict, ruolo: str) -> list:
+    """Valori tra cui filtrare: gestori e sistemi in ordine alfabetico, frequenze (numeri) in ordine crescente."""
+    if not colonne.get(ruolo):
+        return []
+    if ruolo == "frequenza":
+        return sorted(set(_numeri(df[colonne[ruolo]]).dropna()))
+    return _distinti(df[colonne[ruolo]])
+
+
+def _siti(df: pd.DataFrame) -> dict:
+    """Posizione -> indici delle righe che vi si trovano, nell'ordine del file."""
+    siti = {}
+    for i, a, o in zip(df.index, df["lat"], df["lon"]):
+        siti.setdefault(posizione(a, o), []).append(i)
+    return siti
+
+
+def riepilogo_gestori(df: pd.DataFrame, colonne: dict) -> pd.DataFrame:
+    """Una riga per gestore: siti (posizioni distinte), quanti condivisi con altri gestori, antenne
+    (righe del file), sistemi, frequenze e altezza mediana; in fondo il totale, in cui ogni sito conta
+    una volta. Serve la colonna del gestore (`colonne`: come da riconosci_colonne_impianti)."""
+    gestore = df[colonne["gestore"]].map(_testo).str.strip().replace("", "(senza valore)")
+    siti = _siti(df)
+    sito_di = {i: pos for pos, ii in siti.items() for i in ii}
+    gestori_del_sito = {pos: set(gestore[ii]) for pos, ii in siti.items()}
+    frequenze, altezze = _valori_validi(df, colonne, "frequenza"), _valori_validi(df, colonne, "altezza")
+
+    def riga(nome, tenute):
+        posizioni = {sito_di[i] for i in df.index[tenute.to_numpy()]}
+        r = {"Gestore": nome, "Siti": len(posizioni),
+             "di cui condivisi": sum(len(gestori_del_sito[p]) > 1 for p in posizioni), "Antenne": int(tenute.sum())}
+        if colonne.get("sistema"):
+            r["Sistemi"] = ", ".join(_distinti(df.loc[tenute, colonne["sistema"]]))
+        if frequenze is not None:
+            r["Frequenze (MHz)"] = _elenco_numeri(frequenze[tenute])
+        if altezze is not None:
+            r["Altezza mediana (m)"] = altezze[tenute].median()
+        return r
+
+    righe = sorted((riga(g, gestore == g) for g in gestore.unique()), key=lambda r: (-r["Siti"], r["Gestore"].casefold()))
+    return pd.DataFrame(righe + [riga("Totale", gestore.notna())])
+
+
+def riepilogo_siti(df: pd.DataFrame, colonne: dict, descrizione=None) -> pd.DataFrame:
+    """Una riga per sito (posizione): nomi, descrizione, gestori, antenne (righe del file), sistemi,
+    frequenze, altezza massima, azimut, comune, foglio e particella (se interrogati) e coordinate.
+    Prima i siti con più gestori e più antenne. `descrizione`: nome interno della colonna (vedi
+    scegli_colonne_mappa)."""
+    frequenze, altezze, azimut = (_valori_validi(df, colonne, r) for r in ("frequenza", "altezza", "azimut"))
+    nome_descrizione = df.attrs.get("colonne_originali", {}).get(descrizione, descrizione)
+    righe = []
+    for (lat, lon), ii in _siti(df).items():
+        parte = df.loc[ii]
+        nomi = list(dict.fromkeys(n for n in parte["nome"].map(_testo) if n))
+        r = {"Sito": " / ".join(nomi[:3]) + (" …" if len(nomi) > 3 else "")}
+        if descrizione:
+            r[nome_descrizione] = next((t for t in parte[descrizione].map(_testo) if t), "")
+        if colonne.get("gestore"):
+            gestori = _distinti(parte[colonne["gestore"]])
+            r["Gestori"], r["N. gestori"] = ", ".join(gestori), len(gestori)
+        r["Antenne"] = len(ii)
+        if colonne.get("sistema"):
+            r["Sistemi"] = ", ".join(_distinti(parte[colonne["sistema"]]))
+        if frequenze is not None:
+            r["Frequenze (MHz)"] = _elenco_numeri(frequenze[ii])
+        if altezze is not None:
+            r["Altezza max (m)"] = altezze[ii].max()
+        if azimut is not None:
+            r["Azimut (°)"] = _elenco_numeri(azimut[ii])
+        for c, titolo in (("comune_belfiore", "Comune (Belfiore)"), ("foglio", "Foglio"), ("particella", "Particella")):
+            if c in df.columns:
+                r[titolo] = _testo(parte[c].iloc[0])
+        r["Latitudine"], r["Longitudine"] = lat, lon
+        righe.append(r)
+    out = pd.DataFrame(righe)
+    if "Foglio" in out.columns:
+        out["Foglio"] = pd.to_numeric(out["Foglio"], errors="coerce").astype("Int64")
+    ordine = [c for c in ("N. gestori", "Antenne") if c in out.columns]
+    return out.sort_values(ordine, ascending=False, kind="stable").reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------
 # Cerchio intorno a un punto: particelle che vi cadono (servizio WFS del Catasto)
 # ---------------------------------------------------------------------------
 _CRS_WFS = "urn:ogc:def:crs:EPSG::6706"     # RDN2008 (ETRF2000), ordine assi lat,lon
@@ -660,14 +836,17 @@ def _accorcia(testo: str, n: int = 60) -> str:
 _COLORI_GRUPPI = [("red", "#d63e2a"), ("blue", "#38aadd"), ("green", "#72b026"), ("purple", "#d252b9"),
                   ("orange", "#f69730"), ("darkblue", "#00649f"), ("darkred", "#a23336"), ("cadetblue", "#436978"),
                   ("darkgreen", "#728224"), ("pink", "#ff91ea"), ("gray", "#575757"), ("black", "#303030")]
+_COLORE_CONDIVISI = ("darkpurple", "#5b396b")    # siti con righe di più gruppi (es. più gestori)
+_CONDIVISI = "\x00condivisi"                     # chiave del loro livello: non è un valore di cella
 _PAROLE_DESCRIZIONE = ("indirizzo", "descrizione", "address", "ubicazione", "localita")
 
 
 def scegli_colonne_mappa(df: pd.DataFrame, gruppo="auto", descrizione="auto"):
     """Colonne (nomi interni ai punti) per colorare i punti a gruppi e per descriverli sulla mappa.
 
-    "auto": gruppo = il nome del punto, se si ripete (es. più candidati per lo stesso codice sito)
-    e i gruppi non sono più di 12, i colori disponibili;
+    "auto": gruppo = il nome del punto, se si ripete (es. più candidati per lo stesso codice sito),
+    altrimenti il gestore degli impianti (es. file ARPAC), purché i gruppi non siano più di 12, i colori
+    disponibili;
     descrizione = la prima colonna il cui nome contiene indirizzo, descrizione, address, ubicazione
     o località. None = nessuna; altrimenti il nome della colonna nel file (es. "Codice Sito").
     """
@@ -679,9 +858,11 @@ def scegli_colonne_mappa(df: pd.DataFrame, gruppo="auto", descrizione="auto"):
             raise ValueError(f"La colonna «{colonna}» non c'è tra i punti")
         return colonna
 
-    if gruppo == "auto":   # il nome, se si ripete e i gruppi non sono più dei colori disponibili
-        gruppi = df["nome"].nunique()
-        gruppo = "nome" if gruppi < len(df) and gruppi <= len(_COLORI_GRUPPI) else None
+    if gruppo == "auto":   # la prima colonna i cui valori si ripetono, senza più gruppi dei colori disponibili
+        gestore = riconosci_colonne_impianti(df.columns, escluse=("nome", "lat", "lon")).get("gestore")
+        gruppo = next((c for c in ("nome", gestore) if c is not None
+                       and df[c].map(_testo).nunique() < len(df)
+                       and df[c].map(_testo).nunique() <= len(_COLORI_GRUPPI)), None)
     elif gruppo:
         gruppo = interna(gruppo)
     if descrizione == "auto":
@@ -744,7 +925,7 @@ def _aggiungi_cerchio(m, cerchio):
     m.fit_bounds([[lat - raggio / ky, lon - raggio / kx], [lat + raggio / ky, lon + raggio / kx]], padding=(20, 20))
 
 
-def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None) -> folium.Map:
+def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None, ordine_gruppi=None) -> folium.Map:
     """Mappa OSM/satellite con fogli e particelle catastali (fogli da zoom 12, particelle da 17).
 
     Fabbricati (da zoom 17) e strade e acque (da zoom 14) del Catasto sono disponibili
@@ -753,6 +934,8 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None) ->
     `gruppo` e `descrizione` (nomi interni, vedi scegli_colonne_mappa): con `gruppo` i punti dello
     stesso gruppo hanno lo stesso colore e ogni gruppo è una voce del pannello dei layer, che fa
     da legenda; la descrizione compare nel popup e nell'etichetta del segnaposto.
+    `ordine_gruppi`: valori del gruppo nell'ordine che assegna i colori (default: come compaiono in df);
+    passando quello di tutti i punti, un gruppo ha lo stesso colore anche se i punti sono filtrati.
     """
     m = folium.Map(location=[df["lat"].mean(), df["lon"].mean()], zoom_start=15,
                    tiles=None, control_scale=True, max_zoom=22)
@@ -770,37 +953,47 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None) ->
 
     # punti: un solo livello rosso, oppure un livello per gruppo con il suo colore (la legenda).
     # Un segnaposto per posizione: le righe con le stesse coordinate (es. più antenne di un impianto)
-    # sono riunite, e il popup dice quante sono.
+    # sono riunite e il popup dice quante sono. Una posizione con righe di più gruppi (es. un sito
+    # condiviso da più gestori) ha un segnaposto proprio, nel livello dei siti condivisi.
     chiavi = df[gruppo].map(_testo) if gruppo else pd.Series([None] * len(df), index=df.index, dtype=object)
-    posizioni = [posizione(a, o) for a, o in zip(df["lat"], df["lon"])]
+    insiemi = {}                        # posizione -> righe (numeri di riga, da 0)
+    for j, (a, o) in enumerate(zip(df["lat"], df["lon"])):
+        insiemi.setdefault(posizione(a, o), []).append(j)
+    gruppi_insieme = {pos: list(dict.fromkeys(chiavi.iloc[j] for j in rr)) for pos, rr in insiemi.items()}
     livelli, colori, etichetta = {}, {}, None
     if gruppo:
         etichetta = _colonna_etichetta_gruppo(df, gruppo, descrizione)
-        for i, (chiave, righe_gruppo) in enumerate(df.groupby(chiavi, sort=False)):
-            colore, esadecimale = _COLORI_GRUPPI[i % len(_COLORI_GRUPPI)]
+        nome_gruppo = df.attrs.get("colonne_originali", {}).get(gruppo, gruppo)
+        esclusivi = [g[0] for g in gruppi_insieme.values() if len(g) == 1]
+        ordine = list(dict.fromkeys([_testo(v) for v in (ordine_gruppi if ordine_gruppi is not None else [])]
+                                    + list(chiavi)))
+        for chiave, righe_gruppo in df.groupby(chiavi, sort=False):
+            colore, esadecimale = _COLORI_GRUPPI[ordine.index(chiave) % len(_COLORI_GRUPPI)]
             testo = chiave or "(senza valore)"
             valori = righe_gruppo[etichetta].dropna() if etichetta else []
             if len(valori) and _testo(valori.iloc[0]):
                 testo += f" – {_testo(valori.iloc[0])}"
-            quante = len({posizioni[df.index.get_loc(j)] for j in righe_gruppo.index})
             voce = (f'<span style="color:{esadecimale}">&#9679;</span> {html.escape(testo)} '
-                    f'<span style="color:#777">({quante})</span>')
+                    f'<span style="color:#777">({esclusivi.count(chiave)})</span>')
             livelli[chiave], colori[chiave] = folium.FeatureGroup(name=voce).add_to(m), colore
+        condivisi = sum(len(g) > 1 for g in gruppi_insieme.values())
+        if condivisi:
+            voce = (f'<i class="fa fa-users" style="color:{_COLORE_CONDIVISI[1]}"></i> Condivisi da più '
+                    f'«{html.escape(nome_gruppo)}» <span style="color:#777">({condivisi})</span>')
+            livelli[_CONDIVISI] = folium.FeatureGroup(name=voce).add_to(m)
+            colori[_CONDIVISI] = _COLORE_CONDIVISI[0]
     else:
         livelli[None] = folium.FeatureGroup(name="Punti").add_to(m)
     con_catasto = "rif_catastale" in df.columns
-    insiemi, gruppi_in_posizione = {}, {}
-    for j, (pos, chiave) in enumerate(zip(posizioni, chiavi)):
-        insiemi.setdefault((chiave, pos), []).append(j)
-    for chiave, pos in insiemi:   # gruppi con un segnaposto nella stessa posizione (es. impianti condivisi)
-        gruppi_in_posizione.setdefault(pos, []).append(chiave)
-    for (chiave, pos), righe_insieme in insiemi.items():
+    for pos, righe_insieme in insiemi.items():
+        gruppi_qui = gruppi_insieme[pos]
+        chiave = gruppi_qui[0] if len(gruppi_qui) == 1 else _CONDIVISI
         r = df.iloc[righe_insieme[0]]
         nomi_insieme = list(dict.fromkeys(_testo(v) for v in df.iloc[righe_insieme]["nome"]))
         nome = html.escape(_testo(r["nome"]))
         testo_descrizione = _testo(r[descrizione]) if descrizione else ""
         righe = [f"<b>{nome}</b>"]
-        if etichetta and _testo(r[etichetta]):
+        if etichetta and chiave != _CONDIVISI and _testo(r[etichetta]):
             righe.append(html.escape(_testo(r[etichetta])))
         if testo_descrizione:
             righe.append(f"<i>{html.escape(testo_descrizione)}</i>")
@@ -817,15 +1010,19 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None) ->
             altri = [html.escape(n) for n in nomi_insieme[1:4]]
             righe.append(f"<i>{len(righe_insieme)} righe del file in questo punto</i>"
                          + (f" (altri nomi: {', '.join(altri)}{'…' if len(nomi_insieme) > 4 else ''})" if altri else ""))
-        altri_gruppi = [html.escape(k or "(senza valore)") for k in gruppi_in_posizione[pos] if k != chiave]
-        if altri_gruppi:   # i loro segnaposti sono sotto questo: si vedono spegnendo i gruppi nella legenda
-            righe.append(f"<i>Nello stesso punto anche: {', '.join(altri_gruppi)}</i>")
+        if chiave == _CONDIVISI:   # i gruppi presenti, con le loro righe
+            quante = pd.Series([chiavi.iloc[j] for j in righe_insieme]).value_counts()
+            righe.append(f"{html.escape(nome_gruppo)}: " + ", ".join(
+                f"<b>{html.escape(k or '(senza valore)')}</b> ({n} {'riga' if n == 1 else 'righe'})"
+                for k, n in quante.items()))
         folium.Marker(
             [r["lat"], r["lon"]],
             tooltip=nome + (f" – {html.escape(_accorcia(testo_descrizione))}" if testo_descrizione else "")
-                    + (f" · {len(righe_insieme)} righe" if len(righe_insieme) > 1 else ""),
+                    + (f" · {len(righe_insieme)} righe" if len(righe_insieme) > 1 else "")
+                    + (f" · condiviso da {len(gruppi_qui)}" if chiave == _CONDIVISI else ""),
             popup=folium.Popup("<br>".join(righe), max_width=320),
-            icon=folium.Icon(color=colori.get(chiave, "red"), icon="map-marker", prefix="fa"),
+            icon=folium.Icon(color=colori.get(chiave, "red"), icon="users" if chiave == _CONDIVISI else "map-marker",
+                             prefix="fa"),
         ).add_to(livelli[chiave])
 
     if cerchio:
@@ -856,6 +1053,15 @@ def _per_esportare(df: pd.DataFrame) -> pd.DataFrame:
 def excel_bytes(df: pd.DataFrame) -> bytes:
     buf = io.BytesIO()
     _per_esportare(df).to_excel(buf, index=False)
+    return buf.getvalue()
+
+
+def excel_fogli_bytes(fogli: dict) -> bytes:
+    """Excel con un foglio per tabella, es. {"Gestori": ..., "Siti": ...}."""
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf) as scrittore:
+        for nome, tabella in fogli.items():
+            _per_esportare(tabella).to_excel(scrittore, sheet_name=str(nome)[:31], index=False)
     return buf.getvalue()
 
 

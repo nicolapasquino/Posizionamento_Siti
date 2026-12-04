@@ -15,7 +15,7 @@ import streamlit as st
 
 import catasto_punti as cp
 
-VERSIONE = "1.8.0"
+VERSIONE = "1.9.0"
 
 st.set_page_config(page_title="Punti e Catasto", page_icon="🗺️", layout="wide")
 
@@ -78,9 +78,12 @@ with st.sidebar:
         "trovare ed esportare le particelle che vi cadono.\n"
         "- Se i nomi dei punti si ripetono (es. più candidati per lo stesso sito) e i gruppi non sono più "
         "di 12, i punti dello stesso gruppo hanno lo stesso colore: la legenda è nel pannello dei layer "
-        "della mappa. Si può colorare anche per un'altra colonna (es. il gestore).\n"
+        "della mappa; altrimenti, per i file degli impianti, il gestore. Si può colorare per qualsiasi colonna.\n"
         "- Le righe con le stesse coordinate (es. più antenne dello stesso impianto) hanno un solo "
         "segnaposto, e il Catasto viene interrogato una volta sola.\n"
+        "- Per i file degli impianti esistenti (es. ARPAC) con la colonna del **gestore**: riepilogo per gestore "
+        "e per sito, filtri per gestore, sistema e frequenza, siti condivisi da più gestori con un segnaposto "
+        "proprio e segnalazione dei valori anomali.\n"
         "- Il servizio non copre le province di Trento e Bolzano (catasto tavolare).\n"
         "- Le coordinate vengono inviate al servizio WMS dell'Agenzia delle Entrate.\n"
         f"- Massimo {cp.MAX_PUNTI} posizioni diverse per file.\n\n"
@@ -104,6 +107,15 @@ TIPI = {"latlon": "Latitudine e longitudine (gradi)", "xy": "Coordinate piane x,
 def md(testo) -> str:
     """Testo del file mostrato in un'etichetta Markdown senza che _ * [ ] ecc. lo formattino."""
     return re.sub(r"([\\`*_\[\]{}<>#|~])", r"\\\1", str(testo))
+
+
+def da_mostrare_in_tabella(df: pd.DataFrame) -> pd.DataFrame:
+    """Le colonne con numeri e testi insieme (es. 29 e "36,5") come testo: Streamlit non deve convertirle."""
+    df = df.copy()
+    for c in df.columns:
+        if df[c].dtype == object and len({type(v) for v in df[c].dropna()}) > 1:
+            df[c] = df[c].map(cp._testo)
+    return df
 
 
 def breve(sistema) -> str:
@@ -158,7 +170,8 @@ sorgente = (impronta, foglio, riga)
 # --- scelte attuali: quelle fatte su questo file; per un file appena caricato, quelle fatte a mano su un file
 #     con le stesse colonne in questa sessione (A); altrimenti quelle automatiche ---
 # un nuovo nome dei selettori (versione) quando l'app reimposta le scelte: la pagina li ricrea da zero
-RUOLI = ("nome", "tipo", "lat", "lon", "x", "y", "sistema", "gruppo", "descrizione")
+IMPIANTI = ("gestore", "sistema_impianto", "frequenza", "altezza", "azimut")   # colonne del riepilogo degli impianti
+RUOLI = ("nome", "tipo", "lat", "lon", "x", "y", "sistema", "gruppo", "descrizione") + IMPIANTI
 K = {r: f"col_{r}_{impronta}_{foglio}_{riga}_v{versioni.get(sorgente, 0)}" for r in RUOLI}
 for vecchia in [k for k in st.session_state.keys() if str(k).startswith("col_") and k not in K.values()]:
     del st.session_state[vecchia]
@@ -168,7 +181,8 @@ firme[sorgente] = firma
 ricordate = st.session_state.setdefault("scelte_ricordate", {}).get(firma, {})
 di_questo_file = memoria.get(sorgente, {})
 valide = {"nome": opzioni_nome, "tipo": list(TIPI), "lat": colonne_file, "lon": colonne_file,
-          "x": colonne_file, "y": colonne_file, "sistema": list(cp.SISTEMI), "gruppo": opzioni, "descrizione": opzioni}
+          "x": colonne_file, "y": colonne_file, "sistema": list(cp.SISTEMI), "gruppo": opzioni, "descrizione": opzioni,
+          **{r: opzioni for r in IMPIANTI}}
 
 
 def valore(ruolo, predefinito):
@@ -251,6 +265,15 @@ if punti is not None:
                                                       None if col_descrizione == NESSUNA else col_descrizione)
     except ValueError:  # es. una colonna che non è tra i punti
         gruppo, descrizione = gruppo_auto, descrizione_auto
+# colonne degli impianti (es. file ARPAC): gestore, sistema, frequenza, altezza e azimut, riconosciute da sole
+auto_impianti = cp.riconosci_colonne_impianti(colonne_file, escluse=usate)
+scelte_impianti = {r: valore(r, auto_impianti.get(r.replace("_impianto", ""), NESSUNA)) for r in IMPIANTI}
+col_gestore = scelte_impianti["gestore"]
+impianti = {}    # ruolo del modulo -> colonna dei punti, solo se c'è la colonna del gestore
+if punti is not None and col_gestore != NESSUNA:
+    interni = {v: k for k, v in punti.attrs.get("colonne_originali", {}).items()}
+    impianti = {r.replace("_impianto", ""): interni.get(c, c) for r, c in scelte_impianti.items()
+                if c != NESSUNA and interni.get(c, c) in punti.columns}
 if punti is None or punti.empty:
     invertite = False
 elif tipo == "latlon":
@@ -346,6 +369,25 @@ def verifica_descrizione():
     return f"es. «{md(cp._accorcia(cp._testo(esempio(punti[descrizione])), 50))}»"
 
 
+def verifica_impianto(ruolo):
+    """Verifica di una colonna degli impianti: i valori, o l'intervallo e i valori anomali."""
+    colonna = impianti.get(ruolo)
+    if not colonna:
+        return "Colonna non indicata." if ruolo != "gestore" else \
+            "Indica la colonna del gestore per avere il riepilogo per gestore e per sito."
+    if ruolo in cp.LIMITI_IMPIANTI:
+        validi = cp._valori_validi(punti, impianti, ruolo).dropna()
+        anomali = cp.valori_anomali(punti, {ruolo: colonna})
+        testo = (f"da {cp._elenco_numeri([validi.min()])} a {cp._elenco_numeri([validi.max()])}" if len(validi)
+                 else "nessun valore valido")
+        if len(anomali):
+            quanti = "1 valore anomalo" if len(anomali) == 1 else f"{len(anomali)} valori anomali"
+            return testo + f" · :orange[{quanti} (es. {md(anomali['Valore'].iloc[0])}), esclusi dai calcoli]"
+        return testo + f" · :green[{len(validi)} su {len(punti)} leggibili]"
+    distinti = cp._distinti(punti[colonna])
+    return f"{len(distinti)} valori: " + md(cp._accorcia(", ".join(distinti), 80))
+
+
 def verifica_riga():
     sopra = [r for r in tabella.attrs.get("righe_sopra", []) if r]
     testo = ("Trovata da sola." if riga == trovata else f"Scelta a mano: da sola sarebbe la riga {trovata + 1}.")
@@ -384,6 +426,8 @@ if col_gruppo != NESSUNA:
     parti.append(f"colori per {md(col_gruppo)}")
 if col_descrizione != NESSUNA:
     parti.append(f"descrizione = {md(col_descrizione)}")
+if col_gestore != NESSUNA:
+    parti.append(f"gestore = {md(col_gestore)}")
 if ricordate:
     parti.append("scelte ricordate")
 # chiave fissa: il riquadro resta aperto anche quando una scelta ne cambia il titolo (Streamlit >= 1.5x)
@@ -447,13 +491,26 @@ with st.expander(("⚠️ " if da_controllare else "") + "Colonne usate: " + " �
               help="Compare nel popup, passando sopra il segnaposto e nell'elenco dei centri del cerchio.")
     if punti is not None:
         k5.caption(verifica_descrizione())
+    # impianti: le altre colonne compaiono quando è indicata quella del gestore
+    i1, i2, i3, i4, i5 = st.columns(5) if col_gestore != NESSUNA else (st.columns([2, 3])[0], None, None, None, None)
+    selettore(i1, "Gestore", opzioni, "gestore", col_gestore, disabled=punti is None,
+              help="Per i file degli impianti esistenti (es. ARPAC, una riga per antenna): riepilogo per "
+                   "gestore e per sito, filtri e siti condivisi da più gestori.")
+    if punti is not None:
+        i1.caption(verifica_impianto("gestore"))
+    if col_gestore != NESSUNA:
+        for dove, etichetta, ruolo in ((i2, "Sistema", "sistema_impianto"), (i3, "Frequenza (MHz)", "frequenza"),
+                                       (i4, "Altezza (m)", "altezza"), (i5, "Azimut (°)", "azimut")):
+            selettore(dove, etichetta, opzioni, ruolo, scelte_impianti[ruolo], disabled=punti is None)
+            if punti is not None:
+                dove.caption(verifica_impianto(ruolo.replace("_impianto", "")))
     if problema:
         st.error(problema)
     for a in avvisi:
         st.warning(a)
     if scartati is not None and len(scartati):
         st.warning(f"{len(scartati)} righe senza coordinate valide sono state scartate:")
-        st.dataframe(cp.con_nomi_originali(scartati), hide_index=True)
+        st.dataframe(da_mostrare_in_tabella(cp.con_nomi_originali(scartati)), hide_index=True)
 
 if problema:
     st.stop()
@@ -519,9 +576,30 @@ if errori.any():
         salvati[chiave]["risultato"] = risultato
         st.rerun()
 
+# --- filtri degli impianti (con la colonna del gestore): valgono per tabella, riepilogo, cerchio e mappa ---
+vista, filtrato = risultato, False
+if impianti:
+    st.markdown("**Filtra gli impianti**")
+    scelti = {}
+    colonne_filtro = st.columns(3)
+    for dove, (ruolo, etichetta) in zip(colonne_filtro, (("gestore", "Gestori"), ("sistema", "Sistemi"),
+                                                          ("frequenza", "Frequenze (MHz)"))):
+        valori_filtro = cp.valori_per_filtro(risultato, impianti, ruolo)
+        if valori_filtro:
+            scelti[ruolo] = dove.multiselect(
+                etichetta, valori_filtro, placeholder="tutti", key=f"filtro_{ruolo}_{impronta}_{impianti[ruolo]}",
+                format_func=(lambda v: cp._elenco_numeri([v])) if ruolo == "frequenza" else str)
+    vista = cp.filtra_impianti(risultato, impianti, scelti.get("gestore"), scelti.get("sistema"), scelti.get("frequenza"))
+    filtrato = len(vista) < len(risultato)
+    if vista.empty:
+        st.warning("Nessuna riga corrisponde ai filtri scelti.")
+        st.stop()
+posizioni_vista = cp.numero_posizioni(vista)
+
 # --- risultati ---
-st.subheader(f"Risultati ({len(risultato)} punti)" if posizioni == len(risultato)
-             else f"Risultati ({len(risultato)} righe in {posizioni} posizioni)")
+st.subheader((f"Risultati ({len(vista)} punti)" if posizioni_vista == len(vista)
+              else f"Risultati ({len(vista)} righe in {posizioni_vista} posizioni)")
+             + (f" – filtrati, su {len(risultato)} righe" if filtrato else ""))
 if interroga:
     t1, t2 = st.columns([3, 1])
     t1.caption(f"Risultati del Catasto ottenuti alle {salvati[chiave]['ora']}: ricaricando questo file in questa "
@@ -530,21 +608,50 @@ if interroga:
               on_click=lambda: st.session_state.update(rielabora=chiave))
 # prima le colonne principali: sullo smartphone si vedono senza scorrere la tabella di lato;
 # le colonne del file con i loro nomi originali (es. "Codice Sito")
-da_mostrare = cp.con_nomi_originali(risultato)
-originali = risultato.attrs.get("colonne_originali", {})
-prime = [originali.get(c, c) for c in ("nome", "foglio", "particella", "note") if c in risultato.columns]
+da_mostrare = da_mostrare_in_tabella(cp.con_nomi_originali(vista))
+originali = vista.attrs.get("colonne_originali", {})
+prime = [originali.get(c, c) for c in ("nome", "foglio", "particella", "note") if c in vista.columns]
 st.dataframe(da_mostrare, hide_index=True, width="stretch",
              column_order=prime + [c for c in da_mostrare.columns if c not in prime])
 
 # download dei dati subito sotto la tabella che contengono
-base = Path(file.name).stem
+base = Path(file.name).stem + ("_filtrato" if filtrato else "")
 d1, d2, _ = st.columns(3)
-d1.download_button("Scarica Excel", cp.excel_bytes(risultato), f"{base}_con_catasto.xlsx",
+d1.download_button("Scarica Excel", cp.excel_bytes(vista), f"{base}_con_catasto.xlsx",
                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                    width="stretch", on_click="ignore")
-d2.download_button("Scarica CSV", cp.csv_bytes(risultato), f"{base}_con_catasto.csv",
+d2.download_button("Scarica CSV", cp.csv_bytes(vista), f"{base}_con_catasto.csv",
                    mime="text/csv", width="stretch", on_click="ignore")
 st.caption("Il CSV usa il punto e virgola come separatore e la virgola decimale: si apre direttamente con Excel in italiano.")
+
+# --- riepilogo degli impianti per gestore e per sito (con la colonna del gestore) ---
+if impianti:
+    st.subheader("Riepilogo per gestore e per sito")
+    anomali = cp.valori_anomali(vista, impianti)
+    if len(anomali):
+        quanti = "1 valore anomalo" if len(anomali) == 1 else f"{len(anomali)} valori anomali"
+        st.warning(f"{quanti} nei dati: restano nel file, ma il riepilogo non li usa. Probabilmente sono errori "
+                   "di battitura (es. una virgola mancante).")
+        with st.expander(f"Valori anomali ({len(anomali)})"):
+            st.dataframe(anomali, hide_index=True, width="stretch")
+    per_gestore = cp.riepilogo_gestori(vista, impianti)
+    per_sito = cp.riepilogo_siti(vista, impianti, descrizione)
+    st.markdown("**Per gestore**")
+    st.dataframe(per_gestore, hide_index=True, width="stretch",
+                 column_config={"Altezza mediana (m)": st.column_config.NumberColumn(format="%.1f")})
+    st.markdown(f"**Per sito** ({len(per_sito)} siti, {int((per_sito['N. gestori'] > 1).sum())} condivisi da più gestori)")
+    st.dataframe(per_sito, hide_index=True, width="stretch",
+                 column_config={"Altezza max (m)": st.column_config.NumberColumn(format="%.1f"),
+                                "Latitudine": st.column_config.NumberColumn(format="%.6f"),
+                                "Longitudine": st.column_config.NumberColumn(format="%.6f")})
+    r1, r2, _ = st.columns(3)
+    r1.download_button("Scarica riepilogo (Excel)", cp.excel_fogli_bytes({"Gestori": per_gestore, "Siti": per_sito}),
+                       f"{base}_riepilogo.xlsx", width="stretch", on_click="ignore",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    r2.download_button("Scarica siti (CSV)", cp.csv_bytes(per_sito), f"{base}_siti.csv",
+                       mime="text/csv", width="stretch", on_click="ignore")
+    st.caption("Antenne = righe del file. Un sito è una posizione: è condiviso se vi si trovano antenne di più "
+               "gestori. Frequenze in MHz, altezze in metri; l'Excel contiene le due tabelle in due fogli.")
 
 # --- cerchio intorno a uno dei punti: comandi sopra la mappa, elenco delle particelle sotto ---
 cerchio, tab_part = None, None
@@ -554,20 +661,20 @@ if st.toggle("Disegna sulla mappa un cerchio con centro in uno dei punti", key="
     # una voce per posizione (le righe con le stesse coordinate darebbero lo stesso cerchio);
     # il numero di riga distingue i punti con lo stesso nome (es. più candidati per lo stesso sito)
     righe_posizione = {}
-    for j, pos in zip(risultato.index, map(cp.posizione, risultato["lat"], risultato["lon"])):
+    for j, pos in zip(vista.index, map(cp.posizione, vista["lat"], vista["lon"])):
         righe_posizione.setdefault(pos, []).append(j)
     altre_righe = {ii[0]: len(ii) - 1 for ii in righe_posizione.values()}
 
     def voce_centro(i):
-        testo = cp._testo(risultato.at[i, descrizione]) if descrizione else ""
-        dettaglio = cp._accorcia(testo, 70) if testo else f"{risultato.at[i, 'lat']:.5f}, {risultato.at[i, 'lon']:.5f}"
+        testo = cp._testo(vista.at[i, descrizione]) if descrizione else ""
+        dettaglio = cp._accorcia(testo, 70) if testo else f"{vista.at[i, 'lat']:.5f}, {vista.at[i, 'lon']:.5f}"
         altre = altre_righe[i]
-        return (f"{i + 1}. {risultato.at[i, 'nome']} – {dettaglio}"
+        return (f"{i + 1}. {vista.at[i, 'nome']} – {dettaglio}"
                 + (f" (e {altre} {'altra riga' if altre == 1 else 'altre righe'} nello stesso punto)" if altre else ""))
 
     i = c1.selectbox("Centro del cerchio", list(altre_righe), format_func=voce_centro)
     raggio = c2.number_input("Raggio (m)", min_value=1, max_value=cp.MAX_RAGGIO_CERCHIO, value=100, step=10)
-    lat, lon, nome = float(risultato.at[i, "lat"]), float(risultato.at[i, "lon"]), str(risultato.at[i, "nome"])
+    lat, lon, nome = float(vista.at[i, "lat"]), float(vista.at[i, "lon"]), str(vista.at[i, "nome"])
     cerchio = dict(lat=lat, lon=lon, raggio=raggio, nome=nome)
     troppo_grande = raggio > cp.MAX_RAGGIO_PARTICELLE
     includi = st.checkbox("Includi le particelle che cadono nel cerchio", disabled=troppo_grande,
@@ -588,7 +695,9 @@ if st.toggle("Disegna sulla mappa un cerchio con centro in uno dei punti", key="
             st.markdown(f"**{len(tab_part)} particelle** nel cerchio, {intere} per intero: "
                         "l'elenco è sotto la mappa.")
 
-html_mappa = cp.crea_mappa(risultato, cerchio, gruppo, descrizione).get_root().render()
+# colori dei gruppi decisi su tutti i punti: filtrando, ogni gruppo mantiene il suo colore
+ordine_gruppi = list(dict.fromkeys(risultato[gruppo].map(cp._testo))) if gruppo else None
+html_mappa = cp.crea_mappa(vista, cerchio, gruppo, descrizione, ordine_gruppi).get_root().render()
 if hasattr(st, "iframe"):
     st.iframe(html_mappa, height=620)
 else:  # versioni di Streamlit precedenti a st.iframe

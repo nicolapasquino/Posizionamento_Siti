@@ -1,8 +1,8 @@
-# Punti su mappa e Catasto – web app (versione 1.8.0)
+# Punti su mappa e Catasto – web app (versione 1.9.0)
 
-Web app che riceve un file **CSV o Excel** con il nome dei punti e le coordinate (latitudine e longitudine WGS84, oppure x e y in metri: UTM, Gauss-Boaga), mostra i punti su una mappa OpenStreetMap con i fogli e le particelle catastali e, per ogni punto, ricava **comune (codice Belfiore), foglio e particella**. I risultati si scaricano come Excel, CSV o mappa HTML.
+Web app che riceve un file **CSV o Excel** con il nome dei punti e le coordinate (latitudine e longitudine WGS84, oppure x e y in metri: UTM, Gauss-Boaga), mostra i punti su una mappa OpenStreetMap con i fogli e le particelle catastali e, per ogni punto, ricava **comune (codice Belfiore), foglio e particella**. I risultati si scaricano come Excel, CSV o mappa HTML. Per i file degli impianti esistenti (es. ARPAC) prepara anche un riepilogo per gestore e per sito.
 
-Usa la stessa logica di `mappa_punti_v1.8.ipynb`. Chi la usa ha bisogno solo di un browser.
+Usa la stessa logica di `mappa_punti_v1.9.ipynb`. Chi la usa ha bisogno solo di un browser.
 
 ## Contenuto
 
@@ -54,6 +54,19 @@ Le istruzioni passo passo sono in **`GUIDA_PUBBLICAZIONE.md`**, per due modalit�
 - **Righe nella stessa posizione** (es. più antenne dello stesso impianto): hanno un solo segnaposto sulla mappa, il Catasto viene interrogato una volta per posizione e il risultato vale per tutte le righe, che restano tutte nei file scaricati.
 - Massimo 1000 posizioni diverse per file (`MAX_PUNTI` in `catasto_punti.py`) e 20.000 righe (`MAX_RIGHE`).
 
+## Riepilogo degli impianti (file come quelli ARPAC)
+
+Quando il file ha una colonna del **gestore** (riconosciuta da sola: `Gestore`, `Operatore`, …, oppure scelta nel riquadro **Colonne usate**), l'app tratta ogni riga come un'antenna e ogni posizione come un sito. Nel riquadro compaiono anche le colonne di sistema, frequenza (MHz), altezza (m) e azimut (°), riconosciute da sole e modificabili, con una verifica sotto ciascuna.
+
+- **Filtri** per gestore, sistema e frequenza, sopra i risultati: valgono per la tabella, il riepilogo, il cerchio, la mappa e i file scaricati (che hanno «_filtrato» nel nome).
+- **Per gestore**: siti, di cui condivisi con altri gestori, antenne, sistemi, frequenze e altezza mediana; in fondo il totale, in cui ogni sito conta una volta.
+- **Per sito**: nomi, descrizione, gestori, antenne, sistemi, frequenze, altezza massima, azimut, comune, foglio e particella e coordinate; prima i siti con più gestori.
+- **Valori anomali**: frequenze fuori da 1–100000 MHz, altezze fuori da 0–200 m, azimut fuori da 0–360° o testi non numerici vengono mostrati ed esclusi dai calcoli; restano nel file. Nel file ARPAC di Torre del Greco, per esempio, tre righe hanno un'altezza di 14403 m, probabilmente 14,403.
+- **Download**: riepilogo in Excel (fogli «Gestori» e «Siti») e elenco dei siti in CSV.
+- **Mappa**: senza nomi ripetuti i colori seguono il gestore; un sito con antenne di più gestori ha un segnaposto proprio (viola, con l'icona di più persone) nel livello «Condivisi», e il popup elenca i gestori con il numero di righe. Il numero tra parentesi nella legenda è il numero di segnaposti del livello. Filtrando, ogni gestore mantiene il suo colore.
+
+Le scelte di queste colonne e i filtri non richiedono una nuova elaborazione né nuove interrogazioni al Catasto.
+
 ## File di uscita
 
 I pulsanti di Excel e CSV sono subito sotto la tabella dei risultati, quello della mappa subito sotto la mappa, quelli delle particelle nel cerchio sotto la loro tabella, che sta sotto la mappa.
@@ -67,19 +80,21 @@ Nella mappa i fogli compaiono da zoom 12, le particelle da zoom 17 e i numeri di
 ## Cose da sapere
 
 - **Più file nella stessa sessione**: si carica un file alla volta. Le scelte fatte a mano nel riquadro «Colonne usate» vengono ricordate e riapplicate ai file con le stesse colonne (pulsante «Torna alle scelte automatiche» per dimenticarle); i risultati del Catasto degli ultimi 5 file elaborati restano in memoria, quindi ricaricando un file già elaborato ricompaiono subito (pulsante «Rielabora» per interrogare di nuovo il Catasto). Tutto vale finché la pagina resta aperta: chiudendola o ricaricandola si riparte da zero.
-- **Colori per gruppo e descrizione**: se i nomi dei punti si ripetono (es. più candidati per lo stesso codice sito) e i gruppi non sono più di 12 (i colori disponibili), i punti dello stesso gruppo hanno lo stesso colore; si può colorare anche per un'altra colonna, per esempio il gestore. Il pannello dei layer della mappa fa da legenda, con la denominazione del gruppo e il numero di posizioni, e permette di spegnere ogni gruppo. Se più gruppi hanno un segnaposto nello stesso punto (es. un impianto condiviso da più gestori), i segnaposti si sovrappongono: il popup elenca gli altri gruppi presenti, che si vedono spegnendo i gruppi sopra. Una colonna di descrizione (es. «Indirizzo / Descrizione») compare nel popup, passando sopra il segnaposto e nell'elenco dei centri del cerchio. Entrambe si scelgono nel riquadro **Colonne usate**.
+- **Colori per gruppo e descrizione**: se i nomi dei punti si ripetono (es. più candidati per lo stesso codice sito) e i gruppi non sono più di 12 (i colori disponibili), i punti dello stesso gruppo hanno lo stesso colore; altrimenti, per i file degli impianti, i colori seguono il gestore. Si può colorare per qualsiasi colonna. Il pannello dei layer della mappa fa da legenda, con la denominazione del gruppo e il numero di posizioni, e permette di spegnere ogni gruppo. Una posizione con righe di più gruppi (es. un impianto condiviso da più gestori) ha un solo segnaposto, nel livello «Condivisi». Una colonna di descrizione (es. «Indirizzo / Descrizione») compare nel popup, passando sopra il segnaposto e nell'elenco dei centri del cerchio. Entrambe si scelgono nel riquadro **Colonne usate**.
 - **Cerchio intorno a un punto**: sotto i risultati si sceglie uno dei punti come centro (una voce per posizione) e il raggio in metri (fino a 50 km). Con raggio fino a 500 m si possono includere le particelle che cadono nel cerchio, scaricate dal servizio WFS del Catasto (strade e acque escluse), ed esportarne l'elenco. Aree e distanze sono calcolate sulla mappa catastale e non sono le superfici catastali ufficiali.
 - **Errori del server catastale**: circa metà delle connessioni riceve sempre un errore. L'app lo riconosce e riprova fino a 10 volte per richiesta. Se un punto resta in errore, compare il pulsante **Riprova questi punti**.
 - **Tempi**: nelle prove, 6 punti hanno richiesto 12–25 secondi e il file ARPAC di prova (1272 righe in 55 posizioni) circa un minuto (4 richieste in parallelo).
 - **Precisione**: il risultato dipende dalla precisione delle coordinate (con 4 decimali circa ±5 m) e dalla cartografia catastale. È indicativo e non sostituisce una visura.
 - **Smartphone e tablet**: la pagina si adatta allo schermo. Sulla mappa un dito scorre la pagina e due dita spostano la mappa; a schermo intero un dito sposta la mappa. Nella tabella nome, foglio e particella sono le prime colonne.
 - **Riservatezza**: le coordinate vengono inviate al servizio dell'Agenzia delle Entrate e passano per il server che ospita l'app.
-- **Codice condiviso con il notebook**: le funzioni di `catasto_punti.py` sono copiate identiche in `mappa_punti_v1.8.ipynb`. Ogni modifica va riportata in entrambi, aggiornando le versioni.
+- **Codice condiviso con il notebook**: le funzioni di `catasto_punti.py` sono copiate identiche in `mappa_punti_v1.9.ipynb`. Ogni modifica va riportata in entrambi, aggiornando le versioni.
 - Il servizio non copre le province di Trento e Bolzano (catasto tavolare).
 
 Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 
 ## Storico revisioni
+
+- **1.9.0** – Riepilogo degli impianti per i file con la colonna del gestore (es. ARPAC): tabelle per gestore e per sito, filtri per gestore, sistema e frequenza (validi per tabella, riepilogo, cerchio, mappa e download), segnalazione dei valori anomali esclusi dai calcoli, download del riepilogo in Excel (due fogli) e dei siti in CSV. Colonne di gestore, sistema, frequenza, altezza e azimut riconosciute da sole e modificabili nel riquadro «Colonne usate». Sulla mappa i siti condivisi da più gruppi hanno un segnaposto proprio al posto di segnaposti sovrapposti; senza nomi ripetuti i colori seguono il gestore, e restano gli stessi anche filtrando. Le colonne con numeri e testi insieme vengono mostrate come testo, senza conversioni automatiche di Streamlit. Allineata al notebook 1.9.
 
 - **1.8.0** – File con righe di titolo o di descrizione sopra l'intestazione delle colonne: l'intestazione viene trovata da sola (tra le prime 30 righe, la prima con le colonne delle coordinate) e si può cambiare nel riquadro «Colonne usate», che mostra le righe ignorate. Coordinate piane x, y in metri (UTM WGS84/ETRS89 ed ED50 fusi 32–34, Gauss-Boaga), convertite in WGS84 con `pyproj` (nuova libreria in `requirements.txt`), con sistema proposto in base ai valori e verifica della posizione dei punti. Le righe nella stessa posizione (es. più antenne di un impianto) hanno un solo segnaposto, una sola interrogazione al Catasto e una sola voce tra i centri del cerchio; il limite di 1000 vale per le posizioni. Colori automatici per nome solo con al massimo 12 gruppi; il popup indica gli altri gruppi nello stesso punto. Il riquadro «Colonne usate» resta aperto quando una scelta ne cambia il titolo. Coordinate esportate con 7 decimali. Allineata al notebook 1.8.
 
