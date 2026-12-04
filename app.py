@@ -3,6 +3,7 @@
 Avvio locale:   streamlit run app.py
 """
 import hashlib
+import inspect
 import io
 import re
 from datetime import datetime
@@ -14,7 +15,7 @@ import streamlit as st
 
 import catasto_punti as cp
 
-VERSIONE = "1.7.0"
+VERSIONE = "1.8.0"
 
 st.set_page_config(page_title="Punti e Catasto", page_icon="🗺️", layout="wide")
 
@@ -42,9 +43,10 @@ def fogli_excel(dati: bytes) -> list:
 
 
 @st.cache_data(show_spinner=False, max_entries=10)
-def tabella_file(dati: bytes, nome_file: str, foglio):
-    """Il file così com'è (un foglio), per scegliere e verificare le colonne: letto una volta sola."""
-    return cp._leggi_tabella(dati, nome_file, foglio)
+def tabella_file(dati: bytes, nome_file: str, foglio, riga_intestazione=None):
+    """Il file così com'è (un foglio, dalla riga di intestazione; None = cercata da sola), per scegliere
+    e verificare le colonne: letto una volta sola."""
+    return cp._leggi_tabella(dati, nome_file, foglio, riga_intestazione)
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
@@ -55,10 +57,12 @@ def particelle_nel_cerchio(lat, lon, raggio):
 
 st.title("Punti su mappa e Catasto")
 st.markdown(
-    "Carica un file **CSV** o **Excel** con una colonna per il **nome** del punto e due per "
-    "**latitudine** e **longitudine** (WGS84). Le colonne vengono riconosciute da sole (per esempio "
-    "`nome` o `Codice Sito`, `lat` o `Latitudine`, `lon` o `Longitudine`) e si possono cambiare; "
-    "le altre colonne del file restano nei file scaricati. Le coordinate possono essere in gradi "
+    "Carica un file **CSV** o **Excel** con una colonna per il **nome** del punto e due per le coordinate: "
+    "**latitudine** e **longitudine** (WGS84), oppure coordinate piane **x** e **y** in metri "
+    "(UTM WGS84/ETRS89 o ED50, Gauss-Boaga). Le colonne vengono riconosciute da sole (per esempio "
+    "`nome` o `Codice Sito`, `lat` o `Latitudine`, `x` o `Est`) e si possono cambiare; "
+    "le righe di titolo o di descrizione sopra l'intestazione delle colonne vengono saltate, e "
+    "le altre colonne del file restano nei file scaricati. Latitudine e longitudine possono essere in gradi "
     "decimali, anche con la virgola o il simbolo `°`, oppure in gradi, primi e secondi. "
     "L'app mostra i punti sulla mappa e, per ciascuno, ricava dal Catasto "
     "**comune (codice Belfiore), foglio e particella**."
@@ -72,11 +76,14 @@ with st.sidebar:
         "(da zoom 14) del Catasto.\n"
         f"- Si può disegnare un cerchio intorno a uno dei punti e, con raggio fino a {cp.MAX_RAGGIO_PARTICELLE} m, "
         "trovare ed esportare le particelle che vi cadono.\n"
-        "- Se i nomi dei punti si ripetono (es. più candidati per lo stesso sito), i punti dello stesso gruppo "
-        "hanno lo stesso colore: la legenda è nel pannello dei layer della mappa.\n"
+        "- Se i nomi dei punti si ripetono (es. più candidati per lo stesso sito) e i gruppi non sono più "
+        "di 12, i punti dello stesso gruppo hanno lo stesso colore: la legenda è nel pannello dei layer "
+        "della mappa. Si può colorare anche per un'altra colonna (es. il gestore).\n"
+        "- Le righe con le stesse coordinate (es. più antenne dello stesso impianto) hanno un solo "
+        "segnaposto, e il Catasto viene interrogato una volta sola.\n"
         "- Il servizio non copre le province di Trento e Bolzano (catasto tavolare).\n"
         "- Le coordinate vengono inviate al servizio WMS dell'Agenzia delle Entrate.\n"
-        f"- Massimo {cp.MAX_PUNTI} punti per file.\n\n"
+        f"- Massimo {cp.MAX_PUNTI} posizioni diverse per file.\n\n"
         "Dati catastali: © Agenzia delle Entrate, licenza CC BY 4.0. "
         "Il risultato è indicativo e non sostituisce una visura catastale."
     )
@@ -91,6 +98,7 @@ dati = file.getvalue()
 impronta = hashlib.sha1(dati).hexdigest()
 NUMERA = "(nessuna: numera i punti P1, P2, …)"
 NESSUNA = "(nessuna)"
+TIPI = {"latlon": "Latitudine e longitudine (gradi)", "xy": "Coordinate piane x, y (metri: UTM, Gauss-Boaga)"}
 
 
 def md(testo) -> str:
@@ -98,47 +106,69 @@ def md(testo) -> str:
     return re.sub(r"([\\`*_\[\]{}<>#|~])", r"\\\1", str(testo))
 
 
+def breve(sistema) -> str:
+    """Nome breve di un sistema di riferimento, es. "WGS84 / ETRS89 – UTM fuso 33"."""
+    return cp.SISTEMI.get(sistema, sistema).split(" (")[0]
+
+
+def ha_coordinate(colonne) -> bool:
+    trovate = cp.riconosci_colonne(colonne).keys()
+    return {"lat", "lon"} <= trovate or {"x", "y"} <= trovate
+
+
 # Le scelte del riquadro sono conservate in una memoria propria (st.session_state["scelte_file"]), non nello
 # stato dei selettori: quello di un selettore che sparisce (cambiando file) e poi ricompare non è affidabile.
 # Per lo stesso motivo lo stato dei selettori degli altri file viene eliminato e ogni selettore riceve
 # sempre la voce da mostrare.
-memoria = st.session_state.setdefault("scelte_file", {})       # (impronta, foglio) -> {ruolo: colonna}
+memoria = st.session_state.setdefault("scelte_file", {})       # (impronta, foglio, riga) -> {ruolo: colonna}
 memoria_fogli = st.session_state.setdefault("fogli_scelti", {})  # impronta -> foglio scelto
-firme = st.session_state.setdefault("firme_file", {})          # (impronta, foglio) -> colonne del file
+memoria_righe = st.session_state.setdefault("righe_intestazione", {})  # (impronta, foglio) -> riga scelta a mano
+firme = st.session_state.setdefault("firme_file", {})          # (impronta, foglio, riga) -> colonne del file
 versioni = st.session_state.setdefault("versione_selettori", {})  # cambia quando l'app reimposta le scelte
-for vecchia in [k for k in st.session_state.keys() if str(k).startswith("foglio_") and impronta not in str(k)]:
+for vecchia in [k for k in st.session_state.keys()
+                if str(k).startswith(("foglio_", "intestazione_")) and impronta not in str(k)]:
     del st.session_state[vecchia]
 
-# --- foglio di lavoro: per gli Excel con più fogli, il primo in cui si riconoscono le coordinate ---
+# --- foglio di lavoro (per gli Excel con più fogli, il primo in cui si riconoscono le coordinate) e riga di
+#     intestazione (cercata da sola: le righe sopra, con titoli e descrizioni, vengono ignorate) ---
+avviso_riga = None
 try:
     fogli = fogli_excel(dati) if file.name.lower().endswith((".xlsx", ".xls")) else []
     if len(fogli) > 1:
         chiave_foglio = f"foglio_{impronta}"
-        con_coordinate = [f for f in fogli
-                          if {"lat", "lon"} <= cp.riconosci_colonne(tabella_file(dati, file.name, f).columns).keys()]
+        con_coordinate = [f for f in fogli if ha_coordinate(tabella_file(dati, file.name, f).columns)]
         foglio = memoria_fogli.get(impronta, (con_coordinate or fogli)[0])
     else:
         foglio = 0
-    tabella = tabella_file(dati, file.name, foglio)
+    trovata = tabella_file(dati, file.name, foglio).attrs.get("riga_intestazione", 0)
+    riga = memoria_righe.get((impronta, foglio), trovata)
+    try:
+        tabella = tabella_file(dati, file.name, foglio, riga)
+    except ValueError as e:  # una riga scelta a mano che il foglio non ha
+        avviso_riga = f"{e}: uso la riga {trovata + 1}, trovata da sola."
+        memoria_righe.pop((impronta, foglio), None)
+        riga, tabella = trovata, tabella_file(dati, file.name, foglio)
 except Exception as e:  # file illeggibile
     st.error(f"Impossibile leggere il file: {e}")
     st.stop()
 colonne_file = list(tabella.columns)
 auto = cp.riconosci_colonne(colonne_file)
+sorgente = (impronta, foglio, riga)
 
 # --- scelte attuali: quelle fatte su questo file; per un file appena caricato, quelle fatte a mano su un file
 #     con le stesse colonne in questa sessione (A); altrimenti quelle automatiche ---
 # un nuovo nome dei selettori (versione) quando l'app reimposta le scelte: la pagina li ricrea da zero
-K = {r: f"col_{r}_{impronta}_{foglio}_v{versioni.get((impronta, foglio), 0)}"
-     for r in ("nome", "lat", "lon", "gruppo", "descrizione")}
+RUOLI = ("nome", "tipo", "lat", "lon", "x", "y", "sistema", "gruppo", "descrizione")
+K = {r: f"col_{r}_{impronta}_{foglio}_{riga}_v{versioni.get(sorgente, 0)}" for r in RUOLI}
 for vecchia in [k for k in st.session_state.keys() if str(k).startswith("col_") and k not in K.values()]:
     del st.session_state[vecchia]
 opzioni_nome, opzioni = [NUMERA] + colonne_file, [NESSUNA] + colonne_file
 firma = tuple(colonne_file)                                   # file con le stesse colonne = stessa firma
-firme[(impronta, foglio)] = firma
+firme[sorgente] = firma
 ricordate = st.session_state.setdefault("scelte_ricordate", {}).get(firma, {})
-di_questo_file = memoria.get((impronta, foglio), {})
-valide = {"nome": opzioni_nome, "lat": colonne_file, "lon": colonne_file, "gruppo": opzioni, "descrizione": opzioni}
+di_questo_file = memoria.get(sorgente, {})
+valide = {"nome": opzioni_nome, "tipo": list(TIPI), "lat": colonne_file, "lon": colonne_file,
+          "x": colonne_file, "y": colonne_file, "sistema": list(cp.SISTEMI), "gruppo": opzioni, "descrizione": opzioni}
 
 
 def valore(ruolo, predefinito):
@@ -150,7 +180,7 @@ def valore(ruolo, predefinito):
 
 def imposta(ruolo, colonna):
     """Una scelta fatta dall'utente: vale per questo file e viene ricordata per i file con le stesse colonne."""
-    memoria.setdefault((impronta, foglio), {})[ruolo] = colonna
+    memoria.setdefault(sorgente, {})[ruolo] = colonna
     st.session_state["scelte_ricordate"].setdefault(firma, {})[ruolo] = colonna
 
 
@@ -160,7 +190,7 @@ def ricorda(ruolo):
 
 
 def nuovi_selettori():
-    versioni[(impronta, foglio)] = versioni.get((impronta, foglio), 0) + 1
+    versioni[sorgente] = versioni.get(sorgente, 0) + 1
 
 
 def scelte_automatiche():
@@ -175,19 +205,35 @@ def scegli_foglio():
     memoria_fogli[impronta] = st.session_state[chiave_foglio]
 
 
+def scegli_riga():
+    memoria_righe[(impronta, foglio)] = int(st.session_state[chiave_riga]) - 1
+
+
+# tipo di coordinate: latitudine e longitudine se il file le ha, altrimenti x e y se le ha
+tipo = valore("tipo", "latlon" if {"lat", "lon"} <= auto.keys() or not {"x", "y"} <= auto.keys() else "xy")
 col_nome = valore("nome", auto.get("nome", NUMERA))
 col_lat, col_lon = valore("lat", auto.get("lat")), valore("lon", auto.get("lon"))
-scelte = {"nome": None if col_nome == NUMERA else col_nome, "lat": col_lat, "lon": col_lon}
+col_x, col_y = valore("x", auto.get("x")), valore("y", auto.get("y"))
+sistema_auto = cp.indovina_sistema(tabella[col_x], tabella[col_y]) if col_x and col_y else "EPSG:32633"
+sistema = valore("sistema", sistema_auto)
+assi = ("lat", "lon") if tipo == "latlon" else ("x", "y")
+coordinate = ({"tipo": "latlon", "lat": col_lat, "lon": col_lon} if tipo == "latlon"
+              else {"tipo": "xy", "x": col_x, "y": col_y, "sistema": sistema})
+scelte = {"nome": None if col_nome == NUMERA else col_nome, **coordinate}
 
 punti, scartati, avvisi, problema = None, None, [], None
-usate = [c for c in scelte.values() if c]
-if col_lat is None or col_lon is None:
-    problema = "Indica quali colonne contengono latitudine e longitudine."
+usate = [c for c in (scelte["nome"], coordinate[assi[0]], coordinate[assi[1]]) if c]
+if coordinate[assi[0]] is None or coordinate[assi[1]] is None:
+    problema = ("Indica quali colonne contengono latitudine e longitudine." if tipo == "latlon"
+                else "Indica quali colonne contengono le coordinate x (Est) e y (Nord).")
+    if riga != trovata:
+        problema += f" Controlla anche la riga di intestazione: da sola l'app sceglierebbe la riga {trovata + 1}."
 elif len(set(usate)) < len(usate):
-    problema = "La stessa colonna è indicata per più usi: nome, latitudine e longitudine devono essere colonne diverse."
+    problema = "La stessa colonna è indicata per più usi: nome e coordinate devono essere colonne diverse."
 else:
     try:
-        punti, scartati, avvisi = cp.leggi_punti(dati, file.name, foglio_excel=foglio, colonne=scelte)
+        punti, scartati, avvisi = cp.leggi_punti(dati, file.name, foglio_excel=foglio, colonne=scelte,
+                                                 riga_intestazione=riga)
     except Exception as e:
         problema = f"Impossibile leggere i punti: {e}"
     if col_nome == NUMERA and "nome" in auto:  # numerazione scelta di proposito: non è un problema da segnalare
@@ -205,8 +251,12 @@ if punti is not None:
                                                       None if col_descrizione == NESSUNA else col_descrizione)
     except ValueError:  # es. una colonna che non è tra i punti
         gruppo, descrizione = gruppo_auto, descrizione_auto
-invertite = punti is not None and len(punti) > 0 and \
-    (punti["lat"].between(6, 19) & punti["lon"].between(35, 48)).mean() > 0.5
+if punti is None or punti.empty:
+    invertite = False
+elif tipo == "latlon":
+    invertite = (punti["lat"].between(6, 19) & punti["lon"].between(35, 48)).mean() > 0.5
+else:
+    invertite = any("x e y sembrano invertite" in a for a in avvisi)
 
 
 # --- verifiche mostrate sotto ogni scelta ---
@@ -223,7 +273,7 @@ def verifica_nome():
     distinti, vuoti = s.nunique(dropna=True), int(s.isna().sum())
     testo = f"es. «{md(cp._accorcia(cp._testo(esempio(s)), 40))}» · {distinti} valori diversi su {n} righe"
     if distinti < n - vuoti:
-        testo += " (si ripetono: utili per i colori)"
+        testo += " (si ripetono)"
     return testo + (f" · :orange[{vuoti} vuoti]" if vuoti else "")
 
 
@@ -247,6 +297,41 @@ def verifica_coordinata(colonna, minimo, massimo):
     return f"{testo} · :{colore}[{stato}]"
 
 
+def verifica_piana(colonna):
+    """Verifica di una coordinata piana (x o y, in metri)."""
+    if not colonna:
+        return ""
+    s = tabella[colonna]
+    letti, n = int(s.map(cp.numero).notna().sum()), len(s)
+    es = esempio(s)
+    if es is None:
+        testo = "colonna vuota"
+    elif cp.numero(es) is None:
+        testo = f"es. «{md(cp._accorcia(str(es), 30))}»: non leggibile"
+    else:
+        testo = f"es. «{md(cp._accorcia(str(es), 30))}» → {cp._numero(cp.numero(es), 2)} m"
+    colore = "green" if letti == n else "orange" if letti else "red"
+    return f"{testo} · :{colore}[{letti} su {n} leggibili]"
+
+
+def verifica_sistema():
+    """Il sistema proposto e dove cadono i punti convertiti."""
+    testo = ("Proposto in base ai valori di x e y." if sistema == sistema_auto
+             else f"In base ai valori di x e y sarebbe: {breve(sistema_auto)}.")
+    if punti is not None and len(punti):
+        n = len(punti)
+        dentro = int((punti["lat"].between(35, 48) & punti["lon"].between(6, 19)).sum())
+        testo += (f" Primo punto → {cp._numero(punti.at[0, 'lat'], 5)}, {cp._numero(punti.at[0, 'lon'], 5)} "
+                  "(lat, lon WGS84) · ")
+        if dentro == n:
+            testo += ":green[" + ("il punto è in Italia" if n == 1 else f"tutti i {n} punti in Italia") + "]"
+        else:
+            testo += f":orange[{n - dentro} su {n} fuori dall'Italia]"
+        testo += "."
+    return testo + (" Il datum (WGS84/ETRS89 o ED50) non si deduce dai numeri: con quello sbagliato i punti "
+                    "si spostano di circa 200 m. Controlla sulla mappa che cadano dove devono.")
+
+
 def verifica_gruppo():
     if not gruppo:
         return "Tutti i punti dello stesso colore (rosso)."
@@ -261,9 +346,20 @@ def verifica_descrizione():
     return f"es. «{md(cp._accorcia(cp._testo(esempio(punti[descrizione])), 50))}»"
 
 
+def verifica_riga():
+    sopra = [r for r in tabella.attrs.get("righe_sopra", []) if r]
+    testo = ("Trovata da sola." if riga == trovata else f"Scelta a mano: da sola sarebbe la riga {trovata + 1}.")
+    if riga == 0:
+        return testo + " È la prima riga del file."
+    testo += f" Le {riga} righe sopra vengono ignorate" if riga > 1 else " La riga sopra viene ignorata"
+    if sopra:
+        testo += ": " + " · ".join(f"«{md(cp._accorcia(r, 60))}»" for r in sopra[:3]) + (" …" if len(sopra) > 3 else "")
+    return testo + "."
+
+
 def scambia_coordinate():
-    imposta("lat", col_lon)
-    imposta("lon", col_lat)
+    imposta(assi[0], coordinate[assi[1]])
+    imposta(assi[1], coordinate[assi[0]])
     nuovi_selettori()
 
 
@@ -275,38 +371,72 @@ def selettore(dove, etichetta, opzioni_ruolo, ruolo, attuale, **kw):
 
 
 # --- riquadro: riepilogo nel titolo, aperto da solo quando c'è qualcosa da controllare ---
-da_controllare = bool(problema or avvisi or (scartati is not None and len(scartati)) or (punti is not None and punti.empty))
-parti = ([f"foglio «{md(foglio)}»"] if len(fogli) > 1 else []) + [
-    "nome = " + ("numerazione P1, P2, …" if col_nome == NUMERA else md(col_nome)),
-    f"lat = {md(col_lat) if col_lat else '?'}", f"lon = {md(col_lon) if col_lon else '?'}"]
+da_controllare = bool(problema or avvisi or avviso_riga or (scartati is not None and len(scartati))
+                      or (punti is not None and punti.empty))
+parti = ([f"foglio «{md(foglio)}»"] if len(fogli) > 1 else []) + \
+    ([f"intestazione alla riga {riga + 1}"] if riga else []) + \
+    ["nome = " + ("numerazione P1, P2, …" if col_nome == NUMERA else md(col_nome))]
+if tipo == "latlon":
+    parti += [f"lat = {md(col_lat) if col_lat else '?'}", f"lon = {md(col_lon) if col_lon else '?'}"]
+else:
+    parti += [f"x = {md(col_x) if col_x else '?'}", f"y = {md(col_y) if col_y else '?'}", breve(sistema)]
 if col_gruppo != NESSUNA:
     parti.append(f"colori per {md(col_gruppo)}")
 if col_descrizione != NESSUNA:
     parti.append(f"descrizione = {md(col_descrizione)}")
 if ricordate:
     parti.append("scelte ricordate")
-with st.expander(("⚠️ " if da_controllare else "") + "Colonne usate: " + " · ".join(parti), expanded=da_controllare):
+# chiave fissa: il riquadro resta aperto anche quando una scelta ne cambia il titolo (Streamlit >= 1.5x)
+stabile = {"key": f"riquadro_{impronta}"} if "key" in inspect.signature(st.expander).parameters else {}
+with st.expander(("⚠️ " if da_controllare else "") + "Colonne usate: " + " · ".join(parti), expanded=da_controllare,
+                 **stabile):
     st.caption("Riconosciute automaticamente: puoi sceglierne altre. Nome, colori e descrizione si aggiornano "
-               "subito; cambiare foglio, latitudine o longitudine richiede una nuova elaborazione. "
+               "subito; cambiare foglio, riga di intestazione o coordinate richiede una nuova elaborazione. "
                "Le altre colonne del file restano com'erano e finiscono nei file scaricati.")
     if ricordate:
         r1, r2 = st.columns([3, 1])
         r1.info("Alcune scelte sono state fatte a mano su un file con le stesse colonne e vengono ricordate "
                 "per tutta la sessione.")
         r2.button("Torna alle scelte automatiche", on_click=scelte_automatiche, width="stretch")
+    f1, f2 = st.columns([1, 2]) if len(fogli) > 1 else (None, st.container())
     if len(fogli) > 1:
         if st.session_state.get(chiave_foglio, foglio) != foglio:
             del st.session_state[chiave_foglio]
-        st.selectbox("Foglio di lavoro", fogli, index=fogli.index(foglio), key=chiave_foglio, on_change=scegli_foglio)
+        f1.selectbox("Foglio di lavoro", fogli, index=fogli.index(foglio), key=chiave_foglio, on_change=scegli_foglio)
+    chiave_riga = f"intestazione_{impronta}_{foglio}"
+    if st.session_state.get(chiave_riga, riga + 1) != riga + 1:
+        del st.session_state[chiave_riga]
+    g1, g2 = f2.columns([1, 3])
+    g1.number_input("Riga di intestazione", min_value=1, value=riga + 1, step=1, key=chiave_riga,
+                    on_change=scegli_riga,
+                    help="La riga del file con i nomi delle colonne. Le righe sopra (titolo, descrizione del "
+                         "file, …) vengono ignorate.")
+    g2.caption(verifica_riga())
+    if avviso_riga:
+        st.warning(avviso_riga)
+    st.radio("Coordinate", list(TIPI), index=list(TIPI).index(tipo), format_func=TIPI.get, key=K["tipo"],
+             on_change=ricorda, args=("tipo",), horizontal=True)
     k1, k2, k3 = st.columns(3)
     selettore(k1, "Nome del punto", opzioni_nome, "nome", col_nome)
     k1.caption(verifica_nome())
-    selettore(k2, "Latitudine", colonne_file, "lat", col_lat, placeholder="scegli la colonna")
-    k2.caption(verifica_coordinata(col_lat, 35, 48))
-    selettore(k3, "Longitudine", colonne_file, "lon", col_lon, placeholder="scegli la colonna")
-    k3.caption(verifica_coordinata(col_lon, 6, 19))
+    if tipo == "latlon":
+        selettore(k2, "Latitudine", colonne_file, "lat", col_lat, placeholder="scegli la colonna")
+        k2.caption(verifica_coordinata(col_lat, 35, 48))
+        selettore(k3, "Longitudine", colonne_file, "lon", col_lon, placeholder="scegli la colonna")
+        k3.caption(verifica_coordinata(col_lon, 6, 19))
+    else:
+        selettore(k2, "x (Est)", colonne_file, "x", col_x, placeholder="scegli la colonna")
+        k2.caption(verifica_piana(col_x))
+        selettore(k3, "y (Nord)", colonne_file, "y", col_y, placeholder="scegli la colonna")
+        k3.caption(verifica_piana(col_y))
+        selettore(st, "Sistema di riferimento delle coordinate x, y", list(cp.SISTEMI), "sistema", sistema,
+                  format_func=cp.SISTEMI.get,
+                  help="Le coordinate vengono convertite in latitudine e longitudine WGS84 (le colonne "
+                       "«latitudine (WGS84)» e «longitudine (WGS84)» dei file scaricati).")
+        st.caption(verifica_sistema())
     if invertite:
-        st.button("Scambia latitudine e longitudine", on_click=scambia_coordinate)
+        st.button("Scambia latitudine e longitudine" if tipo == "latlon" else "Scambia x e y",
+                  on_click=scambia_coordinate)
     k4, k5 = st.columns(2)
     selettore(k4, "Colora i punti per", opzioni, "gruppo", col_gruppo, disabled=punti is None,
               help="I punti con lo stesso valore hanno lo stesso colore; la legenda è nel pannello dei "
@@ -330,20 +460,29 @@ if problema:
 if punti.empty:
     st.error("Nessun punto con coordinate valide: controlla le colonne nel riquadro «Colonne usate».")
     st.stop()
-if len(punti) > cp.MAX_PUNTI:
-    st.error(f"Il file contiene {len(punti)} punti: il massimo è {cp.MAX_PUNTI}. Dividilo in più file.")
+posizioni = cp.numero_posizioni(punti)    # le righe con le stesse coordinate contano una volta
+if len(punti) > cp.MAX_RIGHE:
+    st.error(f"Il file contiene {len(punti)} righe con coordinate: il massimo è {cp.MAX_RIGHE}. Dividilo in più file.")
+    st.stop()
+if posizioni > cp.MAX_PUNTI:
+    st.error(f"Il file contiene {posizioni} posizioni diverse: il massimo è {cp.MAX_PUNTI}. Dividilo in più file.")
     st.stop()
 
-# --- elaborazione: solo per file, foglio, coordinate o scelta del Catasto mai elaborati in questa sessione ---
-# (nome, colori e descrizione no: i risultati del Catasto dipendono solo dalle coordinate). I risultati
+# --- elaborazione: solo per file, foglio, intestazione, coordinate o scelta del Catasto mai elaborati in questa
+# sessione (nome, colori e descrizione no: i risultati del Catasto dipendono solo dalle coordinate). I risultati
 # degli ultimi RISULTATI_RICORDATI file restano in memoria (B): ricaricando un file non si rielabora.
 RISULTATI_RICORDATI = 5
 salvati = st.session_state.setdefault("risultati_salvati", {})
-chiave = (impronta, foglio, interroga, col_lat, col_lon)
+chiave = (impronta, foglio, riga, interroga) + tuple(coordinate.values())
 rielabora = st.session_state.pop("rielabora", None) == chiave
 if chiave not in salvati or rielabora:
     if not rielabora:
-        st.info(f"{len(punti)} punti letti.")
+        if posizioni < len(punti):
+            st.info(f"{len(punti)} righe lette, in {posizioni} posizioni diverse: le righe con le stesse "
+                    "coordinate hanno un solo segnaposto"
+                    + (" e il Catasto viene interrogato una volta per posizione." if interroga else "."))
+        else:
+            st.info(f"{len(punti)} punti letti.")
         if not st.button("Elabora", type="primary"):
             st.stop()
     risultato = punti
@@ -370,7 +509,7 @@ else:  # non dovrebbe accadere: stesso file, foglio e coordinate danno le stesse
 
 errori = cp.con_errore(risultato)
 if errori.any():
-    n_errori = int(errori.sum())
+    n_errori = cp.numero_posizioni(risultato[errori])
     st.warning(f"Per {n_errori} {'punto' if n_errori == 1 else 'punti'} il server del Catasto non ha risposto correttamente.")
     if st.button("Riprova questi punti"):
         barra = st.progress(0.0, text="Nuovo tentativo…")
@@ -381,7 +520,8 @@ if errori.any():
         st.rerun()
 
 # --- risultati ---
-st.subheader(f"Risultati ({len(risultato)} punti)")
+st.subheader(f"Risultati ({len(risultato)} punti)" if posizioni == len(risultato)
+             else f"Risultati ({len(risultato)} righe in {posizioni} posizioni)")
 if interroga:
     t1, t2 = st.columns([3, 1])
     t1.caption(f"Risultati del Catasto ottenuti alle {salvati[chiave]['ora']}: ricaricando questo file in questa "
@@ -411,13 +551,21 @@ cerchio, tab_part = None, None
 st.subheader("Cerchio intorno a un punto")
 if st.toggle("Disegna sulla mappa un cerchio con centro in uno dei punti", key="cerchio_attivo"):
     c1, c2 = st.columns([3, 1])
+    # una voce per posizione (le righe con le stesse coordinate darebbero lo stesso cerchio);
     # il numero di riga distingue i punti con lo stesso nome (es. più candidati per lo stesso sito)
+    righe_posizione = {}
+    for j, pos in zip(risultato.index, map(cp.posizione, risultato["lat"], risultato["lon"])):
+        righe_posizione.setdefault(pos, []).append(j)
+    altre_righe = {ii[0]: len(ii) - 1 for ii in righe_posizione.values()}
+
     def voce_centro(i):
         testo = cp._testo(risultato.at[i, descrizione]) if descrizione else ""
         dettaglio = cp._accorcia(testo, 70) if testo else f"{risultato.at[i, 'lat']:.5f}, {risultato.at[i, 'lon']:.5f}"
-        return f"{i + 1}. {risultato.at[i, 'nome']} – {dettaglio}"
+        altre = altre_righe[i]
+        return (f"{i + 1}. {risultato.at[i, 'nome']} – {dettaglio}"
+                + (f" (e {altre} {'altra riga' if altre == 1 else 'altre righe'} nello stesso punto)" if altre else ""))
 
-    i = c1.selectbox("Centro del cerchio", risultato.index, format_func=voce_centro)
+    i = c1.selectbox("Centro del cerchio", list(altre_righe), format_func=voce_centro)
     raggio = c2.number_input("Raggio (m)", min_value=1, max_value=cp.MAX_RAGGIO_CERCHIO, value=100, step=10)
     lat, lon, nome = float(risultato.at[i, "lat"]), float(risultato.at[i, "lon"]), str(risultato.at[i, "nome"])
     cerchio = dict(lat=lat, lon=lon, raggio=raggio, nome=nome)

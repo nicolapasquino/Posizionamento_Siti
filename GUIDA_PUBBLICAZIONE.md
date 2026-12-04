@@ -1,6 +1,6 @@
 # Guida alla pubblicazione della web app "Punti e Catasto"
 
-Versione 1.7.0 – 02/12/2026
+Versione 1.8.0 – 04/12/2026
 
 Questa guida spiega come mettere online la web app in due modi:
 
@@ -27,7 +27,7 @@ In entrambi i casi le coordinate dei punti vengono inviate anche al servizio WMS
 
 ## Contenuto del pacchetto
 
-Il file `mappa_punti_webapp_v1.7.0.zip` contiene la cartella `mappa_punti_webapp`:
+Il file `mappa_punti_webapp_v1.8.0.zip` contiene la cartella `mappa_punti_webapp`:
 
 | file | serve per |
 |---|---|
@@ -96,7 +96,7 @@ Esegui la **verifica finale** descritta in fondo alla guida.
 
 - **Condividere**: distribuisci l'indirizzo `https://<nome>.streamlit.app`. Per un'app privata usa il pulsante **Share** e inserisci le email degli invitati. Gli invitati accedono con Google o con un link ricevuto per email.
 - **Sospensione**: dopo 12 ore senza visite l'app va in sospensione. Il primo visitatore vede la pagina *"Zzzz. This app has gone to sleep due to inactivity"*: deve fare clic su **Yes, get this app back up!** e attendere circa un minuto.
-- **Aggiornare**: modifica o ricarica i file nel repository GitHub. L'app si aggiorna da sola in pochi istanti; se cambia `requirements.txt`, si reinstalla.
+- **Aggiornare**: modifica o ricarica i file nel repository GitHub. L'app si aggiorna da sola in pochi istanti; se cambia `requirements.txt`, si reinstalla (alla prima apertura dopo l'aggiornamento può servire qualche minuto in più: dalla versione 1.8.0, per esempio, si aggiunge la libreria `pyproj`, che converte le coordinate x e y).
 - **Log e riavvio**: apri l'app e fai clic su **Manage app** (in basso a destra). Da lì si vedono i messaggi del server e si riavvia l'app. Nel menu dell'app, nella pagina dei workspace, ci sono anche **Reboot**, **Settings** e **Delete**.
 - **Risorse**: se compare il messaggio *"This app has gone over its resource limits"*, l'app ha superato la memoria disponibile. Con file fino a 1000 punti non dovrebbe succedere. Streamlit concede gratuitamente più risorse alle organizzazioni educative, su richiesta.
 - **Statistiche**: su Community Cloud Streamlit raccoglie comunque le statistiche d'uso anonime, anche se `config.toml` le disattiva.
@@ -146,13 +146,13 @@ sudo adduser --system --group --home /opt/catasto catasto
 **3. Copia dei file.** Dal tuo computer copia lo zip sul server:
 
 ```bash
-scp mappa_punti_webapp_v1.7.0.zip utente@server:/tmp/
+scp mappa_punti_webapp_v1.8.0.zip utente@server:/tmp/
 ```
 
 Poi, sul server:
 
 ```bash
-cd /tmp && unzip -o mappa_punti_webapp_v1.7.0.zip
+cd /tmp && unzip -o mappa_punti_webapp_v1.8.0.zip
 sudo mkdir -p /opt/catasto/app
 sudo cp -r /tmp/mappa_punti_webapp/. /opt/catasto/app/
 sudo chown -R catasto:catasto /opt/catasto
@@ -324,7 +324,7 @@ Se avevi modificato `/etc/systemd/system/catasto.service` o la configurazione de
 
 # Verifica finale (entrambe le modalità)
 
-1. Apri l'indirizzo dell'app: compare la pagina **Punti su mappa e Catasto**. Nella barra laterale si legge **Versione 1.7.0**.
+1. Apri l'indirizzo dell'app: compare la pagina **Punti su mappa e Catasto**. Nella barra laterale si legge **Versione 1.8.0**.
 2. Carica il file `punti_esempio.csv` del pacchetto e fai clic su **Elabora**.
 3. Entro circa mezzo minuto compare la tabella **Risultati (6 punti)**. Per esempio, *Villa delle Ginestre* deve risultare **foglio 3, particella 325** (riferimento `L259_000300.325`).
 4. Nella mappa ingrandisci fino a vedere le particelle (da zoom 17) e i loro numeri (da zoom 18).

@@ -6,6 +6,8 @@ Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 """
 from __future__ import annotations
 
+import csv
+import functools
 import html
 import io
 import math
@@ -24,7 +26,8 @@ from shapely.geometry import MultiPolygon, Point, Polygon
 
 WMS_URL = "https://wms.cartografia.agenziaentrate.gov.it/inspire/wms/ows01.php"
 ATTR_CATASTO = "Cartografia catastale © Agenzia delle Entrate (CC BY 4.0)"
-MAX_PUNTI = 1000          # limite per file, per non sovraccaricare il servizio pubblico
+MAX_PUNTI = 1000          # posizioni diverse per file, per non sovraccaricare il servizio pubblico
+MAX_RIGHE = 20000         # righe per file (più righe nella stessa posizione contano come un punto)
 PARALLELI = 4             # richieste contemporanee al Catasto
 WFS_URL = "https://wfs.cartografia.agenziaentrate.gov.it/inspire/wfs/owfs01.php"
 MAX_RAGGIO_CERCHIO = 50000     # metri: raggio massimo del cerchio sulla mappa
@@ -36,42 +39,100 @@ ALIAS = {
     "nome": ("nome", "name", "codicesito", "codice", "id", "punto", "denominazione", "descrizione"),
     "lat": ("lat", "latitudine", "latitude"),
     "lon": ("lon", "lng", "long", "longitudine", "longitude"),
+    "x": ("x", "est", "easting", "xutm", "utmx", "utme", "coordx", "coordinatax", "xest"),
+    "y": ("y", "nord", "northing", "yutm", "utmy", "utmn", "coordy", "coordinatay", "ynord"),
 }
 COLONNE_CATASTO = ["comune_belfiore", "foglio", "allegato", "sviluppo", "particella", "rif_catastale", "note"]
+RIGHE_PER_INTESTAZIONE = 30    # l'intestazione si cerca tra le prime righe del foglio
+
+# sistemi di riferimento delle coordinate piane x, y (in metri) più usati in Italia
+SISTEMI = {
+    "EPSG:32633": "WGS84 / ETRS89 – UTM fuso 33 (Italia centro-meridionale e orientale)",
+    "EPSG:32632": "WGS84 / ETRS89 – UTM fuso 32 (Italia nord-occidentale, Sardegna)",
+    "EPSG:32634": "WGS84 / ETRS89 – UTM fuso 34 (Salento orientale)",
+    "EPSG:23033": "ED50 – UTM fuso 33",
+    "EPSG:23032": "ED50 – UTM fuso 32",
+    "EPSG:23034": "ED50 – UTM fuso 34",
+    "EPSG:3004": "Monte Mario – Gauss-Boaga fuso Est",
+    "EPSG:3003": "Monte Mario – Gauss-Boaga fuso Ovest",
+}
+NOMI_LAT_LON_CONVERTITE = {"lat": "latitudine (WGS84)", "lon": "longitudine (WGS84)"}
 
 
 # ---------------------------------------------------------------------------
 # Lettura
 # ---------------------------------------------------------------------------
 def _leggi_csv(dati: bytes) -> pd.DataFrame:
+    """Il CSV così com'è, senza intestazione: anche con righe iniziali di descrizione più corte."""
     for codifica in ("utf-8-sig", "cp1252"):          # cp1252: CSV salvati da Excel italiano
         try:
             testo = dati.decode(codifica)
             break
         except UnicodeDecodeError:
             continue
-    intestazione = testo.splitlines()[0] if testo.strip() else ""
-    sep = ";" if ";" in intestazione else "\t" if "\t" in intestazione else ","
-    return pd.read_csv(io.StringIO(testo), sep=sep, dtype=str, skipinitialspace=True)
+    prime = testo.splitlines()[:RIGHE_PER_INTESTAZIONE]
+    # separatore: quello che compare più volte in una delle prime righe (l'intestazione)
+    sep = max((";", "\t", ","), key=lambda s: max((riga.count(s) for riga in prime), default=0))
+    righe = list(csv.reader(io.StringIO(testo), delimiter=sep))
+    larghezza = max((len(r) for r in righe), default=0)
+    grezzo = pd.DataFrame([r + [""] * (larghezza - len(r)) for r in righe], dtype=object)
+    return grezzo.apply(lambda c: c.map(lambda v: v.strip() if isinstance(v, str) else v)).replace("", None)
 
 
-def _leggi_tabella(dati: bytes, nome_file: str, foglio_excel=0) -> pd.DataFrame:
-    """Il file così com'è: intestazioni senza spazi in testa e in coda, senza righe e colonne vuote."""
+def _leggi_grezzo(dati: bytes, nome_file: str, foglio_excel=0) -> pd.DataFrame:
+    """Il foglio così com'è, senza intestazione: una riga del DataFrame per ogni riga del file."""
     if nome_file.lower().endswith((".xlsx", ".xls")):
         try:   # calamine è molto più veloce con i fogli formattati su molte celle vuote
-            df = pd.read_excel(io.BytesIO(dati), sheet_name=foglio_excel, engine="calamine")
+            return pd.read_excel(io.BytesIO(dati), sheet_name=foglio_excel, header=None, engine="calamine")
         except ImportError:   # python-calamine non installato: lettore predefinito
-            df = pd.read_excel(io.BytesIO(dati), sheet_name=foglio_excel)
-    else:
-        df = _leggi_csv(dati)
-    df.columns = [str(c).strip() for c in df.columns]
-    vuote = [c for c in df.columns if c.startswith("Unnamed:") and df[c].isna().all()]
-    return df.drop(columns=vuote).dropna(how="all").reset_index(drop=True)
+            return pd.read_excel(io.BytesIO(dati), sheet_name=foglio_excel, header=None)
+    return _leggi_csv(dati)
 
 
-def colonne_del_file(dati: bytes, nome_file: str, foglio_excel=0) -> list[str]:
+def _celle(riga) -> list[str]:
+    return [_testo(v).strip() for v in riga]
+
+
+def trova_intestazione(grezzo: pd.DataFrame) -> int:
+    """Indice (da 0) della riga di intestazione, tra le prime RIGHE_PER_INTESTAZIONE: la prima in cui si
+    riconoscono le colonne delle coordinate (lat e lon, oppure x e y); altrimenti la prima riga piena
+    almeno al 60% della più piena. Le righe sopra (titoli, descrizioni) vengono ignorate."""
+    prime = grezzo.head(RIGHE_PER_INTESTAZIONE)
+    for i, riga in prime.iterrows():
+        trovate = riconosci_colonne([c for c in _celle(riga) if c])
+        if {"lat", "lon"} <= trovate.keys() or {"x", "y"} <= trovate.keys():
+            return int(i)
+    piene = prime.notna().sum(axis=1)
+    return int((piene >= 0.6 * piene.max()).idxmax()) if len(piene) and piene.max() else 0
+
+
+def _leggi_tabella(dati: bytes, nome_file: str, foglio_excel=0, riga_intestazione=None) -> pd.DataFrame:
+    """Il foglio a partire dalla riga di intestazione (`riga_intestazione` da 0; None = cercata da sola):
+    nomi di colonna senza spazi in testa e in coda e tutti diversi (le ripetizioni diventano
+    "x (2)", …), senza righe e colonne vuote. In df.attrs: "riga_intestazione" e "righe_sopra"."""
+    grezzo = _leggi_grezzo(dati, nome_file, foglio_excel)
+    if grezzo.empty:
+        return pd.DataFrame()
+    i = trova_intestazione(grezzo) if riga_intestazione is None else int(riga_intestazione)
+    if not 0 <= i < len(grezzo):
+        raise ValueError(f"La riga di intestazione {i + 1} non c'è: il foglio ha {len(grezzo)} righe")
+    nomi, visti = [], {}
+    for j, nome in enumerate(_celle(grezzo.iloc[i])):
+        nome = nome or f"Colonna {j + 1}"
+        visti[nome] = visti.get(nome, 0) + 1
+        nomi.append(nome if visti[nome] == 1 else f"{nome} ({visti[nome]})")
+    df = grezzo.iloc[i + 1:].copy()
+    df.columns = nomi
+    vuote = [c for j, c in enumerate(nomi) if c == f"Colonna {j + 1}" and df[c].isna().all()]
+    df = df.drop(columns=vuote).dropna(how="all").reset_index(drop=True).infer_objects()
+    df.attrs["riga_intestazione"] = i
+    df.attrs["righe_sopra"] = [" ".join(c for c in _celle(grezzo.iloc[k]) if c) for k in range(i)]
+    return df
+
+
+def colonne_del_file(dati: bytes, nome_file: str, foglio_excel=0, riga_intestazione=None) -> list[str]:
     """Intestazioni delle colonne del file, nell'ordine."""
-    return list(_leggi_tabella(dati, nome_file, foglio_excel).columns)
+    return list(_leggi_tabella(dati, nome_file, foglio_excel, riga_intestazione).columns)
 
 
 def _normalizza(nome) -> str:
@@ -81,7 +142,7 @@ def _normalizza(nome) -> str:
 
 
 def riconosci_colonne(colonne) -> dict:
-    """Colonne del file che contengono nome, latitudine e longitudine, es.
+    """Colonne del file che contengono nome, latitudine e longitudine o coordinate piane x e y, es.
     {"nome": "Codice Sito", "lat": "Latitudine", "lon": "Longitudine"}; quelle non trovate mancano.
 
     Cerca prima i nomi di ALIAS, nell'ordine; poi, per lat e lon, l'unica colonna il cui nome
@@ -132,35 +193,123 @@ def gradi_decimali(valore):
     return -gradi if testo.startswith("-") or _OVEST_SUD.search(testo) else gradi
 
 
+def numero(valore):
+    """Numero da cella: 446951.99, "446951,99", "446.951,99", "4.515.028" (punti delle migliaia); None se illeggibile."""
+    if valore is None or isinstance(valore, bool):
+        return None
+    if isinstance(valore, (int, float)):
+        return None if math.isnan(valore) else float(valore)
+    testo = re.sub(r"[\s 'm]", "", str(valore))
+    if "," in testo and "." in testo:          # il separatore che viene per ultimo è quello decimale
+        testo = testo.replace(".", "").replace(",", ".") if testo.rfind(",") > testo.rfind(".") else testo.replace(",", "")
+    elif "," in testo:
+        testo = testo.replace(",", ".") if testo.count(",") == 1 else testo.replace(",", "")
+    elif testo.count(".") > 1:
+        testo = testo.replace(".", "")
+    try:
+        valore = float(testo)
+    except ValueError:
+        return None
+    return valore if math.isfinite(valore) else None
+
+
+@functools.lru_cache(maxsize=None)
+def _trasformazione(sistema: str):
+    from pyproj import Transformer           # importata solo se servono coordinate piane
+    return Transformer.from_crs(sistema, "EPSG:4326", always_xy=True)
+
+
+def da_coordinate_piane(x, y, sistema: str):
+    """Coordinate piane (metri) nel sistema EPSG indicato -> (lat, lon) WGS84, come array."""
+    lon, lat = _trasformazione(sistema).transform(x, y)
+    return lat, lon
+
+
+def indovina_sistema(x, y) -> str:
+    """Sistema di riferimento probabile dai valori: Gauss-Boaga se la x ha la falsa origine di
+    1.500 km (fuso Ovest) o 2.520 km (fuso Est), altrimenti WGS84 UTM, scegliendo il fuso (33,
+    32 o 34) che porta la maggior parte dei punti in Italia. Il datum (WGS84/ED50) non si può
+    dedurre dai numeri: si propone WGS84/ETRS89, il più usato oggi."""
+    xs = pd.Series([numero(v) for v in x], dtype=float).dropna()
+    ys = pd.Series([numero(v) for v in y], dtype=float).dropna()
+    if xs.empty or ys.empty:
+        return "EPSG:32633"
+    xm = xs.median()
+    if 1_290_000 <= xm <= 1_850_000:
+        return "EPSG:3003"
+    if 2_300_000 <= xm <= 2_850_000:
+        return "EPSG:3004"
+    n = min(len(xs), len(ys), 200)
+    migliore, quota = "EPSG:32633", -1.0
+    for sistema in ("EPSG:32633", "EPSG:32632", "EPSG:32634"):
+        lat, lon = da_coordinate_piane(xs.iloc[:n].to_numpy(), ys.iloc[:n].to_numpy(), sistema)
+        dentro = float(((lat >= 35) & (lat <= 48) & (lon >= 6) & (lon <= 19)).mean())
+        if dentro > quota + 1e-9:
+            migliore, quota = sistema, dentro
+    return migliore
+
+
 def con_nomi_originali(df: pd.DataFrame) -> pd.DataFrame:
     """Rimette i nomi delle colonne del file (es. "Codice Sito" al posto di "nome")."""
     originali = df.attrs.get("colonne_originali", {})
     return df.rename(columns={k: v for k, v in originali.items() if k in df.columns and v not in df.columns})
 
 
-def leggi_punti(dati: bytes, nome_file: str, foglio_excel=0, colonne=None) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+def leggi_punti(dati: bytes, nome_file: str, foglio_excel=0, colonne=None,
+                riga_intestazione=None) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """Legge un CSV (separatore ; , o tab) o un Excel. Restituisce (punti validi, righe scartate, avvisi).
 
     `foglio_excel`: foglio di lavoro da leggere (indice o nome), solo per i file Excel.
-    `colonne`: colonne da usare, es. {"nome": "Codice Sito", "lat": "Latitudine", "lon": "Longitudine"};
-    quelle non indicate vengono riconosciute da sole, "nome": None numera i punti P1, P2, …
-    Nei punti le tre colonne si chiamano nome, lat e lon; le altre colonne del file restano com'erano.
-    I nomi originali sono in df.attrs["colonne_originali"] (vedi con_nomi_originali).
+    `riga_intestazione`: riga (da 0) con i nomi delle colonne; None = cercata da sola (trova_intestazione).
+    `colonne`: scelte, es. {"nome": "Codice Sito", "lat": "Latitudine", "lon": "Longitudine"} oppure, per le
+    coordinate piane, {"tipo": "xy", "x": "x", "y": "y", "sistema": "EPSG:32633"}; quelle non indicate
+    vengono riconosciute da sole, "nome": None numera i punti P1, P2, … "tipo" è "latlon" o "xy"
+    (se manca: latlon quando si riconoscono latitudine e longitudine, altrimenti xy).
+    Nei punti le colonne si chiamano nome, lat e lon (con le coordinate piane, lat e lon sono convertite
+    in WGS84); le altre colonne del file restano com'erano. I nomi da mostrare sono in
+    df.attrs["colonne_originali"] (vedi con_nomi_originali); in df.attrs["coordinate"] le scelte usate.
     """
-    df = _leggi_tabella(dati, nome_file, foglio_excel)
+    df = _leggi_tabella(dati, nome_file, foglio_excel, riga_intestazione)
+    intestazione = {k: df.attrs.get(k) for k in ("riga_intestazione", "righe_sopra")}
+    colonne = dict(colonne or {})
+    tipo, sistema = colonne.pop("tipo", None), colonne.pop("sistema", None)
     scelte = riconosci_colonne(df.columns)
-    for std, colonna in (colonne or {}).items():
+    for std, colonna in colonne.items():
         if colonna:
             if colonna not in df.columns:
                 raise ValueError(f"La colonna «{colonna}» non c'è nel file. Colonne del file: {', '.join(df.columns)}")
             scelte[std] = colonna
         else:
             scelte.pop(std, None)
-    mancanti = [nome for std, nome in (("lat", "latitudine"), ("lon", "longitudine")) if std not in scelte]
+    if tipo is None:
+        tipo = "latlon" if {"lat", "lon"} <= scelte.keys() or not {"x", "y"} <= scelte.keys() else "xy"
+    for std in (("x", "y") if tipo == "latlon" else ("lat", "lon")):   # le coordinate dell'altro tipo non servono
+        scelte.pop(std, None)
+    richieste = (("lat", "latitudine"), ("lon", "longitudine")) if tipo == "latlon" else (("x", "coordinata x (Est)"), ("y", "coordinata y (Nord)"))
+    mancanti = [nome for std, nome in richieste if std not in scelte]
     if mancanti:
         raise ValueError(f"Non trovo la colonna della {' né della '.join(mancanti)}. Colonne del file: {', '.join(df.columns)}")
     if len(set(scelte.values())) < len(scelte):
-        raise ValueError("La stessa colonna è indicata per più usi (nome, latitudine, longitudine)")
+        raise ValueError("La stessa colonna è indicata per più usi (nome e coordinate)")
+
+    avvisi = []
+    if tipo == "xy":
+        sistema = sistema or indovina_sistema(df[scelte["x"]], df[scelte["y"]])
+        xs, ys = df[scelte["x"]].map(numero), df[scelte["y"]].map(numero)
+        leggibili = xs.notna() & ys.notna()
+        lat = pd.Series(float("nan"), index=df.index)
+        lon = pd.Series(float("nan"), index=df.index)
+        if leggibili.any():
+            la, lo = da_coordinate_piane(xs[leggibili].to_numpy(float), ys[leggibili].to_numpy(float), sistema)
+            lat[leggibili], lon[leggibili] = la, lo
+        coordinate = pd.DataFrame({"lat": lat, "lon": lon})
+        coordinate = coordinate.where(coordinate.apply(lambda s: s.map(math.isfinite)))
+        if leggibili.any() and (xs[leggibili] > ys[leggibili]).mean() > 0.5:
+            avvisi.append("Le colonne x e y sembrano invertite (in Italia la y, verso Nord, è maggiore della x). "
+                          "Controlla il file.")
+        x_scelta, y_scelta = scelte.pop("x"), scelte.pop("y")
+    else:
+        coordinate = None
 
     # una colonna che si chiama già nome, lat o lon ma non è quella scelta cambia nome (es. "lat (file)"),
     # e la scelta la segue: così funziona anche lo scambio, latitudine = "lon" e longitudine = "lat"
@@ -169,28 +318,38 @@ def leggi_punti(dati: bytes, nome_file: str, foglio_excel=0, colonne=None) -> tu
     df = df.rename(columns=spostate)
     df = df.rename(columns={spostate.get(col, col): std for std, col in scelte.items()})
 
-    avvisi = []
     if "nome" not in scelte:
         df.insert(0, "nome", [f"P{i + 1}" for i in range(len(df))])
         avvisi.append("Nessuna colonna con il nome dei punti: i punti sono stati numerati P1, P2, …")
     df["nome"] = df["nome"].fillna("").astype(str).str.strip()
 
-    coordinate = pd.DataFrame({c: df[c].map(gradi_decimali) for c in ("lat", "lon")}, index=df.index)
+    if coordinate is None:                                   # latitudine e longitudine dal file
+        coordinate = pd.DataFrame({c: df[c].map(gradi_decimali) for c in ("lat", "lon")}, index=df.index)
+    else:                                                    # convertite dalle coordinate piane
+        df["lat"], df["lon"] = coordinate["lat"], coordinate["lon"]
+        originali.update(NOMI_LAT_LON_CONVERTITE)
     valide = coordinate.notna().all(axis=1)
     scartati = df[~valide].copy()
     df = df[valide].copy()
     for c in ("lat", "lon"):
         df[c] = coordinate.loc[valide, c].astype(float)
     df = df.reset_index(drop=True)
-    df.attrs["colonne_originali"] = originali
-    scartati.attrs["colonne_originali"] = originali
+    usate = ({"tipo": "latlon", "lat": scelte["lat"], "lon": scelte["lon"]} if tipo == "latlon"
+             else {"tipo": "xy", "x": x_scelta, "y": y_scelta, "sistema": sistema})
+    for tabella in (df, scartati):
+        tabella.attrs.update(colonne_originali=originali, coordinate=usate, **intestazione)
 
     fuori = ~(df["lat"].between(35, 48) & df["lon"].between(6, 19))
     if fuori.any():
         invertiti = df["lat"].between(6, 19) & df["lon"].between(35, 48)
-        if invertiti[fuori].all():
+        if tipo == "latlon" and invertiti[fuori].all():
             avvisi.append("Le colonne lat e lon sembrano invertite (la latitudine in Italia è tra 35 e 48). "
                           "Controlla il file.")
+        elif tipo == "xy" and fuori.mean() > 0.5:
+            n_fuori = int(fuori.sum())
+            avvisi.append(f"{n_fuori} {'punto' if n_fuori == 1 else 'punti'} su {len(df)} "
+                          f"{'cade' if n_fuori == 1 else 'cadono'} fuori dall'Italia: controlla il sistema "
+                          "di riferimento (fuso e datum) e le colonne x e y.")
         else:
             avvisi.append(f"{int(fuori.sum())} punti sono fuori dall'Italia: per questi il Catasto non darà risultati.")
     return df, scartati, avvisi
@@ -252,20 +411,36 @@ def con_errore(df: pd.DataFrame) -> pd.Series:
     return df["note"].fillna("").astype(str).str.startswith("errore")
 
 
+def posizione(lat, lon) -> tuple:
+    """Chiave di una posizione: righe con le stesse coordinate (es. più antenne di un impianto) coincidono."""
+    return round(float(lat), 7), round(float(lon), 7)
+
+
+def numero_posizioni(df: pd.DataFrame) -> int:
+    """Posizioni distinte tra i punti."""
+    return len({posizione(a, o) for a, o in zip(df["lat"], df["lon"])})
+
+
 def arricchisci(df: pd.DataFrame, righe=None, avanzamento=None) -> pd.DataFrame:
     """Aggiunge le colonne catastali. `righe`: maschera delle righe da (ri)calcolare (default: tutte).
-    `avanzamento(fatti, totale)` viene chiamata dopo ogni punto."""
+    Le righe nella stessa posizione (es. più antenne dello stesso impianto) sono interrogate una volta sola.
+    `avanzamento(fatte, totale)` viene chiamata dopo ogni posizione."""
     df = df.copy()
     for c in COLONNE_CATASTO:
         if c not in df.columns:
             df[c] = None
     df[COLONNE_CATASTO] = df[COLONNE_CATASTO].astype(object)
     indici = df.index[pd.Series(righe, index=df.index).to_numpy()] if righe is not None else df.index
+    posizioni = {}
+    for i in indici:
+        posizioni.setdefault(posizione(df.at[i, "lat"], df.at[i, "lon"]), []).append(i)
     with ThreadPoolExecutor(PARALLELI) as ex:
-        futuri = {i: ex.submit(catasto, df.at[i, "lat"], df.at[i, "lon"]) for i in indici}
-        for n, (i, f) in enumerate(futuri.items(), start=1):
-            for c, v in f.result().items():
-                df.at[i, c] = v
+        futuri = {pos: ex.submit(catasto, df.at[ii[0], "lat"], df.at[ii[0], "lon"]) for pos, ii in posizioni.items()}
+        for n, (pos, f) in enumerate(futuri.items(), start=1):
+            esito = f.result()
+            for i in posizioni[pos]:
+                for c, v in esito.items():
+                    df.at[i, c] = v
             if avanzamento:
                 avanzamento(n, len(futuri))
     return df
@@ -491,7 +666,8 @@ _PAROLE_DESCRIZIONE = ("indirizzo", "descrizione", "address", "ubicazione", "loc
 def scegli_colonne_mappa(df: pd.DataFrame, gruppo="auto", descrizione="auto"):
     """Colonne (nomi interni ai punti) per colorare i punti a gruppi e per descriverli sulla mappa.
 
-    "auto": gruppo = il nome del punto, se si ripete (es. più candidati per lo stesso codice sito);
+    "auto": gruppo = il nome del punto, se si ripete (es. più candidati per lo stesso codice sito)
+    e i gruppi non sono più di 12, i colori disponibili;
     descrizione = la prima colonna il cui nome contiene indirizzo, descrizione, address, ubicazione
     o località. None = nessuna; altrimenti il nome della colonna nel file (es. "Codice Sito").
     """
@@ -503,8 +679,9 @@ def scegli_colonne_mappa(df: pd.DataFrame, gruppo="auto", descrizione="auto"):
             raise ValueError(f"La colonna «{colonna}» non c'è tra i punti")
         return colonna
 
-    if gruppo == "auto":
-        gruppo = "nome" if df["nome"].duplicated().any() else None
+    if gruppo == "auto":   # il nome, se si ripete e i gruppi non sono più dei colori disponibili
+        gruppi = df["nome"].nunique()
+        gruppo = "nome" if gruppi < len(df) and gruppi <= len(_COLORI_GRUPPI) else None
     elif gruppo:
         gruppo = interna(gruppo)
     if descrizione == "auto":
@@ -591,23 +768,35 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None) ->
         lyr.add_to(m)
         m.add_child(CrsWms4258(lyr))
 
-    # punti: un solo livello rosso, oppure un livello per gruppo con il suo colore (la legenda)
+    # punti: un solo livello rosso, oppure un livello per gruppo con il suo colore (la legenda).
+    # Un segnaposto per posizione: le righe con le stesse coordinate (es. più antenne di un impianto)
+    # sono riunite, e il popup dice quante sono.
+    chiavi = df[gruppo].map(_testo) if gruppo else pd.Series([None] * len(df), index=df.index, dtype=object)
+    posizioni = [posizione(a, o) for a, o in zip(df["lat"], df["lon"])]
     livelli, colori, etichetta = {}, {}, None
     if gruppo:
         etichetta = _colonna_etichetta_gruppo(df, gruppo, descrizione)
-        for i, (chiave, righe_gruppo) in enumerate(df.groupby(df[gruppo].map(_testo), sort=False)):
+        for i, (chiave, righe_gruppo) in enumerate(df.groupby(chiavi, sort=False)):
             colore, esadecimale = _COLORI_GRUPPI[i % len(_COLORI_GRUPPI)]
             testo = chiave or "(senza valore)"
             valori = righe_gruppo[etichetta].dropna() if etichetta else []
             if len(valori) and _testo(valori.iloc[0]):
                 testo += f" – {_testo(valori.iloc[0])}"
+            quante = len({posizioni[df.index.get_loc(j)] for j in righe_gruppo.index})
             voce = (f'<span style="color:{esadecimale}">&#9679;</span> {html.escape(testo)} '
-                    f'<span style="color:#777">({len(righe_gruppo)})</span>')
+                    f'<span style="color:#777">({quante})</span>')
             livelli[chiave], colori[chiave] = folium.FeatureGroup(name=voce).add_to(m), colore
     else:
         livelli[None] = folium.FeatureGroup(name="Punti").add_to(m)
     con_catasto = "rif_catastale" in df.columns
-    for _, r in df.iterrows():
+    insiemi, gruppi_in_posizione = {}, {}
+    for j, (pos, chiave) in enumerate(zip(posizioni, chiavi)):
+        insiemi.setdefault((chiave, pos), []).append(j)
+    for chiave, pos in insiemi:   # gruppi con un segnaposto nella stessa posizione (es. impianti condivisi)
+        gruppi_in_posizione.setdefault(pos, []).append(chiave)
+    for (chiave, pos), righe_insieme in insiemi.items():
+        r = df.iloc[righe_insieme[0]]
+        nomi_insieme = list(dict.fromkeys(_testo(v) for v in df.iloc[righe_insieme]["nome"]))
         nome = html.escape(_testo(r["nome"]))
         testo_descrizione = _testo(r[descrizione]) if descrizione else ""
         righe = [f"<b>{nome}</b>"]
@@ -624,10 +813,17 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None) ->
                              + (f" · Particella <b>{html.escape(part)}</b>" if part else ""))
             if note:
                 righe.append(f"<i>{html.escape(note)}</i>")
-        chiave = _testo(r[gruppo]) if gruppo else None
+        if len(righe_insieme) > 1:
+            altri = [html.escape(n) for n in nomi_insieme[1:4]]
+            righe.append(f"<i>{len(righe_insieme)} righe del file in questo punto</i>"
+                         + (f" (altri nomi: {', '.join(altri)}{'…' if len(nomi_insieme) > 4 else ''})" if altri else ""))
+        altri_gruppi = [html.escape(k or "(senza valore)") for k in gruppi_in_posizione[pos] if k != chiave]
+        if altri_gruppi:   # i loro segnaposti sono sotto questo: si vedono spegnendo i gruppi nella legenda
+            righe.append(f"<i>Nello stesso punto anche: {', '.join(altri_gruppi)}</i>")
         folium.Marker(
             [r["lat"], r["lon"]],
-            tooltip=nome + (f" – {html.escape(_accorcia(testo_descrizione))}" if testo_descrizione else ""),
+            tooltip=nome + (f" – {html.escape(_accorcia(testo_descrizione))}" if testo_descrizione else "")
+                    + (f" · {len(righe_insieme)} righe" if len(righe_insieme) > 1 else ""),
             popup=folium.Popup("<br>".join(righe), max_width=320),
             icon=folium.Icon(color=colori.get(chiave, "red"), icon="map-marker", prefix="fa"),
         ).add_to(livelli[chiave])
@@ -647,7 +843,11 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None) ->
 # Esportazione
 # ---------------------------------------------------------------------------
 def _per_esportare(df: pd.DataFrame) -> pd.DataFrame:
-    out = con_nomi_originali(df).copy()
+    df = df.copy()
+    for c in ("lat", "lon"):   # 7 decimali (circa 1 cm): senza le cifre in più delle conversioni
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce").round(7)
+    out = con_nomi_originali(df)
     if "foglio" in out.columns:
         out["foglio"] = pd.to_numeric(out["foglio"], errors="coerce").astype("Int64")
     return out
