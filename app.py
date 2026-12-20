@@ -10,6 +10,7 @@ import importlib
 import inspect
 import io
 import re
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -19,7 +20,7 @@ import streamlit as st
 
 import catasto_punti as cp
 
-VERSIONE = "2.0.0"
+VERSIONE = "2.0.1"
 
 st.set_page_config(page_title="Punti e Catasto", page_icon="🗺️", layout="wide")
 
@@ -101,6 +102,33 @@ def da_mostrare_in_tabella(df: pd.DataFrame) -> pd.DataFrame:
 def breve(sistema) -> str:
     """Nome breve di un sistema di riferimento, es. "WGS84 / ETRS89 – UTM fuso 33"."""
     return cp.SISTEMI.get(sistema, sistema).split(" (")[0]
+
+
+def chiave_alfabetica(valore):
+    """Ordine alfabetico «naturale»: senza distinguere maiuscole e accenti, con i numeri confrontati per valore
+    (VIA NAPOLI 3 prima di VIA NAPOLI 10); le celle vuote in fondo."""
+    testo = unicodedata.normalize("NFKD", cp._testo(valore)).encode("ascii", "ignore").decode().casefold().strip()
+    return testo == "", [(0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"(\d+)", testo) if p]
+
+
+def senza_accenti(testo) -> str:
+    """Nome dei file scaricati senza lettere accentate («proprietà» -> «proprieta»): alcuni browser e
+    programmi non gestiscono i nomi con caratteri non ASCII e li salverebbero come «download»."""
+    return unicodedata.normalize("NFKD", str(testo)).encode("ascii", "ignore").decode()
+
+
+def ordina(df: pd.DataFrame, colonna: str) -> pd.DataFrame:
+    """Le righe in ordine alfabetico della colonna; a parità, nell'ordine del file. Indici e attrs restano."""
+    ordine = sorted(range(len(df)), key=lambda j: chiave_alfabetica(df[colonna].iloc[j]))
+    out = df.iloc[ordine].copy()
+    out.attrs = dict(df.attrs)
+    return out
+
+
+def colonna_indirizzo(colonne):
+    """La colonna dell'indirizzo: la prima il cui nome contiene indirizzo, address o ubicazione (es. «Indirizzo»)."""
+    return next((c for c in colonne if c not in ("nome", "lat", "lon")
+                 and any(p in cp._normalizza(c) for p in ("indirizzo", "address", "ubicazione"))), None)
 
 
 def ha_coordinate(colonne) -> bool:
@@ -639,6 +667,12 @@ def scheda(quale):
             salvati[chiave]["risultato"] = risultato
             st.rerun()
 
+    # --- ordine delle righe (dopo il salvataggio dei risultati, che restano nell'ordine del file): i candidati per
+    #     nome del punto (es. «Codice Sito»), gli impianti per indirizzo ---
+    colonna_ordine = "nome" if quale == "candidati" else (colonna_indirizzo(risultato.columns) or "nome")
+    risultato = ordina(risultato, colonna_ordine)
+    nome_ordine = risultato.attrs.get("colonne_originali", {}).get(colonna_ordine, colonna_ordine)
+
     # --- filtri degli impianti (con la colonna del gestore): valgono per tabella, riepilogo, cerchio e mappa ---
     vista, filtrato = risultato, False
     if impianti:
@@ -665,22 +699,25 @@ def scheda(quale):
     st.subheader((f"Risultati ({len(vista)} punti)" if posizioni_vista == len(vista)
                   else f"Risultati ({len(vista)} righe in {posizioni_vista} posizioni)")
                  + (f" – filtrati, su {len(risultato)} righe" if filtrato else ""))
+    t1, t2 = st.columns([3, 1])
+    t1.caption(f"Righe in ordine alfabetico di «{md(nome_ordine)}»: per ordinarle diversamente, fai clic "
+               "sull'intestazione di una colonna."
+               + (f" Risultati del Catasto ottenuti alle {salvati[chiave]['ora']}: ricaricando questo file in "
+                  "questa sessione ricompaiono subito, senza nuove interrogazioni." if interroga else ""))
     if interroga:
-        t1, t2 = st.columns([3, 1])
-        t1.caption(f"Risultati del Catasto ottenuti alle {salvati[chiave]['ora']}: ricaricando questo file in questa "
-                   "sessione ricompaiono subito, senza nuove interrogazioni.")
         t2.button("Rielabora", width="stretch", help="Interroga di nuovo il Catasto per tutti i punti",
                   key=P + "rielabora", on_click=lambda: stato.update(rielabora=chiave))
     # prima le colonne principali: sullo smartphone si vedono senza scorrere la tabella di lato;
     # le colonne del file con i loro nomi originali (es. "Codice Sito")
     da_mostrare = da_mostrare_in_tabella(cp.con_nomi_originali(vista))
     originali = vista.attrs.get("colonne_originali", {})
-    prime = [originali.get(c, c) for c in ("nome", "foglio", "particella", "note") if c in vista.columns]
+    prime = [originali.get(c, c) for c in dict.fromkeys((colonna_ordine, "nome", "foglio", "particella", "note"))
+             if c in vista.columns]
     st.dataframe(da_mostrare, hide_index=True, width="stretch",
                  column_order=prime + [c for c in da_mostrare.columns if c not in prime])
 
     # download dei dati subito sotto la tabella che contengono
-    base = Path(nome_file).stem + ("_filtrato" if filtrato else "")
+    base = senza_accenti(Path(nome_file).stem) + ("_filtrato" if filtrato else "")
     d1, d2, _ = st.columns(3)
     d1.download_button("Scarica Excel", cp.excel_bytes(vista), f"{base}_con_catasto.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -701,10 +738,13 @@ def scheda(quale):
                 st.dataframe(anomali, hide_index=True, width="stretch")
         per_gestore = cp.riepilogo_gestori(vista, impianti)
         per_sito = cp.riepilogo_siti(vista, impianti, descrizione)
+        if nome_ordine in per_sito.columns:   # i siti in ordine di indirizzo, come le righe
+            per_sito = ordina(per_sito, nome_ordine).reset_index(drop=True)
         st.markdown("**Per gestore**")
         st.dataframe(per_gestore, hide_index=True, width="stretch",
                      column_config={"Altezza mediana (m)": st.column_config.NumberColumn(format="%.1f")})
-        st.markdown(f"**Per sito** ({len(per_sito)} siti, {int((per_sito['N. gestori'] > 1).sum())} condivisi da più gestori)")
+        st.markdown(f"**Per sito** ({len(per_sito)} siti, {int((per_sito['N. gestori'] > 1).sum())} condivisi da più "
+                    "gestori" + (f"; in ordine di «{md(nome_ordine)}»" if nome_ordine in per_sito.columns else "") + ")")
         st.dataframe(per_sito, hide_index=True, width="stretch",
                      column_config={"Altezza max (m)": st.column_config.NumberColumn(format="%.1f"),
                                     "Latitudine": st.column_config.NumberColumn(format="%.6f"),
@@ -794,7 +834,7 @@ def scheda(quale):
                                     "area_m2": "area m²", "interamente_dentro": "per intero",
                                     "distanza_dal_centro_m": "distanza dal centro (m)"})
         da_esportare = cp.particelle_da_esportare(tab_part, nome, lat, lon, raggio)
-        centro_breve = re.sub(r"[^\w-]+", "_", nome).strip("_")[:40]
+        centro_breve = re.sub(r"[^\w-]+", "_", senza_accenti(nome)).strip("_")[:40]
         file_particelle = f"{base}_particelle_{centro_breve}_{raggio}m"
         p1, p2, _ = st.columns(3)
         p1.download_button("Scarica particelle (Excel)", cp.excel_bytes(da_esportare), f"{file_particelle}.xlsx",

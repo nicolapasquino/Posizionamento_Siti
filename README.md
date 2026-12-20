@@ -1,11 +1,13 @@
-# Punti su mappa e Catasto – web app (versione 2.0.0)
+# Punti su mappa e Catasto – web app (versione 2.0.1)
 
 Web app che riceve un file **CSV o Excel** con il nome dei punti e le coordinate (latitudine e longitudine WGS84, oppure x e y in metri: UTM, Gauss-Boaga), mostra i punti su una mappa OpenStreetMap con i fogli e le particelle catastali e, per ogni punto, ricava **comune (codice Belfiore), foglio e particella**. I risultati si scaricano come Excel, CSV o mappa HTML.
 
 L'app ha **due schede**, in alto, ognuna con il suo file:
 
-- **Siti candidati** (es. l'elenco Iliad delle proprietà comunali): comune, foglio e particella di ogni candidato, colori per codice sito, particelle in un cerchio intorno a un punto.
-- **Impianti esistenti** (es. i pareri ARPAC, una riga per antenna): in più il riepilogo per gestore e per sito, i filtri per gestore, sistema e frequenza, i siti condivisi da più gestori e la segnalazione dei valori anomali.
+- **Siti candidati** (es. l'elenco Iliad delle proprietà comunali): comune, foglio e particella di ogni candidato, colori per codice sito, particelle in un cerchio intorno a un punto. I candidati sono in ordine alfabetico del nome del punto («Codice Sito»).
+- **Impianti esistenti** (es. i pareri ARPAC, una riga per antenna): in più il riepilogo per gestore e per sito, i filtri per gestore, sistema e frequenza, i siti condivisi da più gestori e la segnalazione dei valori anomali. Le righe e i siti sono in ordine alfabetico di indirizzo (la colonna il cui nome contiene «indirizzo», «address» o «ubicazione»; se non c'è, il nome del punto).
+
+L'ordine vale per la tabella dei risultati, i file scaricati, l'elenco dei centri del cerchio e la legenda della mappa. È un ordine «naturale», che non distingue maiuscole e accenti e confronta i numeri per valore (VIA NAPOLI 3 prima di VIA NAPOLI 10); nella tabella si può ordinare diversamente facendo clic sull'intestazione di una colonna.
 
 Passando dall'una all'altra, file, scelte, filtri, cerchio e risultati del Catasto restano come li si è lasciati, senza rielaborare. Sullo smartphone le schede si trovano nel menu laterale; sotto il titolo di ogni scheda c'è anche un collegamento all'altra.
 
@@ -103,6 +105,8 @@ Nella mappa i fogli compaiono da zoom 12, le particelle da zoom 17 e i numeri di
 Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 
 ## Storico revisioni
+
+- **2.0.1** – Righe in ordine alfabetico: nella scheda «Siti candidati» per nome del punto («Codice Sito»), nella scheda «Impianti esistenti» per indirizzo, anche nella tabella per sito; l'ordine vale anche per i file scaricati, i centri del cerchio e la legenda. Nella scheda degli impianti la colonna dell'indirizzo è la prima della tabella. Nomi dei file scaricati senza lettere accentate («proprietà» → «proprieta»), perché alcuni browser salvano i file con nomi non ASCII come «download». Solo interfaccia: `catasto_punti.py` e il notebook restano alla 1.9.
 
 - **2.0.0** – Due schede in alto, «Siti candidati» e «Impianti esistenti», ognuna con il suo file, le sue scelte e i suoi risultati, che restano passando dall'una all'altra: file caricato, colonne, riga di intestazione, scelta del Catasto, filtri, cerchio (centro, raggio, particelle) e risultati del Catasto, senza rielaborare. Il riepilogo per gestore e per sito, i filtri e le colonne degli impianti sono nella scheda degli impianti esistenti. Un file caricato nella scheda sbagliata viene riconosciuto (dalla colonna del gestore) e si sposta nell'altra con un pulsante. Collegamento all'altra scheda sotto il titolo, utile sullo smartphone, dove le schede finiscono nel menu laterale. Controllo all'avvio che `catasto_punti.py` sia aggiornato, con un messaggio chiaro al posto dell'errore di Python. Provata con pandas 3, folium 1.0 e Streamlit 1.68. Solo interfaccia: `catasto_punti.py` e il notebook restano alla 1.9.
 
