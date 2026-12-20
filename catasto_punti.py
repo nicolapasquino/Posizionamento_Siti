@@ -764,6 +764,15 @@ class CrsWms4258(MacroElement):
         self.layer = layer
 
 
+# pannello dei layer (che fa da legenda) compatto: caratteri piccoli e righe fitte, per coprire meno mappa
+_STILE_LEGENDA = """<style>
+.leaflet-control-layers-expanded { padding: 3px 7px 3px 5px !important; }
+.leaflet-control-layers-expanded label { font-size: 11.5px !important; line-height: 1.3 !important; margin: 0 !important; }
+.leaflet-control-layers-selector { width: 11px; height: 11px; margin: 0 3px 0 0 !important; vertical-align: -1px; }
+.leaflet-control-layers-separator { margin: 3px -7px 3px -5px !important; }
+</style>"""
+
+
 class AdattamentiMobile(MacroElement):
     """Rende la mappa comoda su smartphone e tablet; sul computer non cambia nulla.
 
@@ -874,6 +883,30 @@ def scegli_colonne_mappa(df: pd.DataFrame, gruppo="auto", descrizione="auto"):
     return gruppo or None, descrizione or None
 
 
+def _denominazioni_brevi(testi: dict, massimo: int = 24) -> dict:
+    """Denominazioni accorciate per la legenda: senza le parole iniziali uguali nella maggior parte di esse
+    (es. «Torre del Greco», il nome del comune) e al massimo `massimo` caratteri. Il testo completo resta
+    nel popup e passando il mouse sulla voce della legenda."""
+    parole = {k: str(v).split() for k, v in testi.items()}
+    minuscole = {k: [w.casefold() for w in p] for k, p in parole.items()}
+    prefisso = []
+    while True:
+        n, conta = len(prefisso), {}
+        for p in minuscole.values():
+            if len(p) > n + 1 and p[:n] == prefisso:   # dopo il prefisso deve restare almeno una parola
+                conta[tuple(p[:n + 1])] = conta.get(tuple(p[:n + 1]), 0) + 1
+        if not conta:
+            break
+        candidato, quante = max(conta.items(), key=lambda kv: kv[1])
+        if quante < 2 or 2 * quante < len(parole):
+            break
+        prefisso = list(candidato)
+    con_prefisso = [k for k, p in minuscole.items() if prefisso and p[:len(prefisso)] == prefisso and len(p) > len(prefisso)]
+    if len({tuple(minuscole[k][len(prefisso):]) for k in con_prefisso}) < 2:   # senza il prefisso non si distinguono
+        con_prefisso = []
+    return {k: _accorcia(" ".join(p[len(prefisso):] if k in con_prefisso else p), massimo) for k, p in parole.items()}
+
+
 def _colonna_etichetta_gruppo(df, gruppo, descrizione):
     """Colonna di testo uguale per tutti i punti di un gruppo e il cui nome contiene "denominazione"
     o "nome" (es. "Denominazione Sito" per i candidati di uno stesso "Codice Sito"); None se non c'è."""
@@ -967,14 +1000,19 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None, or
         esclusivi = [g[0] for g in gruppi_insieme.values() if len(g) == 1]
         ordine = list(dict.fromkeys([_testo(v) for v in (ordine_gruppi if ordine_gruppi is not None else [])]
                                     + list(chiavi)))
+        denominazioni = {}     # gruppo -> denominazione (es. "Torre del Greco Balke"), accorciata in legenda
+        for chiave, righe_gruppo in df.groupby(chiavi, sort=False):
+            valori = righe_gruppo[etichetta].dropna() if etichetta else []
+            if len(valori) and _testo(valori.iloc[0]).strip():
+                denominazioni[chiave] = _testo(valori.iloc[0]).strip()
+        brevi = _denominazioni_brevi(denominazioni)
         for chiave, righe_gruppo in df.groupby(chiavi, sort=False):
             colore, esadecimale = _COLORI_GRUPPI[ordine.index(chiave) % len(_COLORI_GRUPPI)]
-            testo = chiave or "(senza valore)"
-            valori = righe_gruppo[etichetta].dropna() if etichetta else []
-            if len(valori) and _testo(valori.iloc[0]):
-                testo += f" – {_testo(valori.iloc[0])}"
-            voce = (f'<span style="color:{esadecimale}">&#9679;</span> {html.escape(testo)} '
-                    f'<span style="color:#777">({esclusivi.count(chiave)})</span>')
+            testo = completo = chiave or "(senza valore)"
+            if chiave in denominazioni:
+                testo, completo = f"{testo} – {brevi[chiave]}", f"{completo} – {denominazioni[chiave]}"
+            voce = (f'<span title="{html.escape(completo)}"><span style="color:{esadecimale}">&#9679;</span> '
+                    f'{html.escape(testo)} <span style="color:#777">({esclusivi.count(chiave)})</span></span>')
             livelli[chiave], colori[chiave] = folium.FeatureGroup(name=voce).add_to(m), colore
         condivisi = sum(len(g) > 1 for g in gruppi_insieme.values())
         if condivisi:
@@ -1029,6 +1067,7 @@ def crea_mappa(df: pd.DataFrame, cerchio=None, gruppo=None, descrizione=None, or
         _aggiungi_cerchio(m, cerchio)
     elif len(df) > 1:
         m.fit_bounds([[df["lat"].min(), df["lon"].min()], [df["lat"].max(), df["lon"].max()]], padding=(30, 30))
+    m.get_root().header.add_child(folium.Element(_STILE_LEGENDA))
     folium.LayerControl(collapsed=False).add_to(m)
     MeasureControl(primary_length_unit="meters", primary_area_unit="sqmeters").add_to(m)
     Fullscreen().add_to(m)

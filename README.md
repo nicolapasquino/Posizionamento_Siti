@@ -1,4 +1,4 @@
-# Punti su mappa e Catasto – web app (versione 2.0.1)
+# Punti su mappa e Catasto – web app (versione 2.0.2)
 
 Web app che riceve un file **CSV o Excel** con il nome dei punti e le coordinate (latitudine e longitudine WGS84, oppure x e y in metri: UTM, Gauss-Boaga), mostra i punti su una mappa OpenStreetMap con i fogli e le particelle catastali e, per ogni punto, ricava **comune (codice Belfiore), foglio e particella**. I risultati si scaricano come Excel, CSV o mappa HTML.
 
@@ -86,6 +86,8 @@ I pulsanti di Excel e CSV sono subito sotto la tabella dei risultati, quello del
 - **Mappa HTML** interattiva: si apre con qualsiasi browser, senza installare nulla.
 - **Particelle nel cerchio** (facoltativo): Excel e CSV con, per ogni particella, area, area nel cerchio, percentuale nel cerchio, se è interamente dentro e distanza dal centro; in testa centro e raggio del cerchio.
 
+Il pannello dei layer, che fa da legenda, è compatto (caratteri piccoli e righe fitte) per coprire poca mappa. Le denominazioni dei gruppi sono accorciate: senza le parole iniziali uguali nella maggior parte di esse (di solito il nome del comune, es. «Torre del Greco Balke» → «Balke») e al massimo 24 caratteri; il nome completo compare passando il mouse sulla voce e nel popup.
+
 Nella mappa i fogli compaiono da zoom 12, le particelle da zoom 17 e i numeri di particella da zoom 18. Dal pannello dei layer si possono accendere anche i fabbricati (da zoom 17) e le strade e acque (da zoom 14) del Catasto, spenti all'apertura.
 
 ## Cose da sapere
@@ -105,6 +107,8 @@ Nella mappa i fogli compaiono da zoom 12, le particelle da zoom 17 e i numeri di
 Dati catastali: © Agenzia delle Entrate – licenza CC BY 4.0.
 
 ## Storico revisioni
+
+- **2.0.2** – Legenda della mappa più compatta: caratteri più piccoli e righe più fitte nel pannello dei layer, denominazioni dei gruppi accorciate (senza il nome del comune ripetuto in testa, al massimo 24 caratteri) con il nome completo passando il mouse. Con il file Iliad di 11 codici sito il pannello passa da 589 × 469 a 293 × 271 pixel. Cambia anche `catasto_punti.py`, quindi va allineato il notebook (1.9.1).
 
 - **2.0.1** – Righe in ordine alfabetico: nella scheda «Siti candidati» per nome del punto («Codice Sito»), nella scheda «Impianti esistenti» per indirizzo, anche nella tabella per sito; l'ordine vale anche per i file scaricati, i centri del cerchio e la legenda. Nella scheda degli impianti la colonna dell'indirizzo è la prima della tabella. Nomi dei file scaricati senza lettere accentate («proprietà» → «proprieta»), perché alcuni browser salvano i file con nomi non ASCII come «download». Solo interfaccia: `catasto_punti.py` e il notebook restano alla 1.9.
 

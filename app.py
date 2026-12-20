@@ -20,7 +20,7 @@ import streamlit as st
 
 import catasto_punti as cp
 
-VERSIONE = "2.0.1"
+VERSIONE = "2.0.2"
 
 st.set_page_config(page_title="Punti e Catasto", page_icon="🗺️", layout="wide")
 
@@ -34,7 +34,8 @@ st.markdown('<style>[data-testid="stElementToolbar"] button[aria-label="Download
 def _mancanti_nel_modulo() -> list:
     """Funzioni di catasto_punti.py usate dall'app che mancano (modulo non aggiornato o rimasto in memoria)."""
     necessarie = ("leggi_punti", "riconosci_colonne_impianti", "riepilogo_gestori", "riepilogo_siti",
-                  "filtra_impianti", "valori_anomali", "excel_fogli_bytes", "numero_posizioni", "indovina_sistema")
+                  "filtra_impianti", "valori_anomali", "excel_fogli_bytes", "numero_posizioni", "indovina_sistema",
+                  "_denominazioni_brevi")
     mancanti = [n for n in necessarie if not hasattr(cp, n)]
     if hasattr(cp, "crea_mappa") and "ordine_gruppi" not in inspect.signature(cp.crea_mappa).parameters:
         mancanti.append("crea_mappa(ordine_gruppi)")
